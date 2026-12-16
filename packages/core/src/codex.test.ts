@@ -43,7 +43,8 @@ describe("codex helpers", () => {
       skills: [{ name: "regression-tests", description: "Use when adding regression coverage." }]
     });
     expect(prompt).toContain("# Available Skills");
-    expect(prompt).toContain("$regression-tests: Use when adding regression coverage.");
+    expect(prompt).toContain("- regression-tests: Use when adding regression coverage.");
+    expect(prompt).toContain("$AISEVAK_SKILLS_DIR/<name>/SKILL.md");
   });
 
   it("mentions on-demand credential tools in task prompts", () => {

@@ -3017,18 +3017,21 @@ async function prepareWorkspace(pool: DbPool, job: RunJob): Promise<string> {
   return job.cwd;
 }
 
+// Codex finds skills in $HOME/.agents/skills and Claude Code in
+// $CLAUDE_CONFIG_DIR/skills (HOME/.claude/skills), so each run home gets both.
 export async function materializeSkills(codexHome: string, skills: CodexSkillSnapshot[] | null | undefined): Promise<void> {
-  const skillsRoot = materializedSkillsRoot(codexHome);
-  await rm(skillsRoot, { recursive: true, force: true });
-  await mkdir(skillsRoot, { recursive: true });
-  for (const skill of skills ?? []) {
-    const skillDir = join(skillsRoot, safeSkillDirectoryName(skill.name));
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, "SKILL.md"), skillMarkdown(skill), "utf8");
-    for (const [relativePath, content] of Object.entries(skill.files ?? {})) {
-      const filePath = safeSkillFilePath(skillDir, relativePath);
-      await mkdir(dirname(filePath), { recursive: true });
-      await writeFile(filePath, content, "utf8");
+  for (const skillsRoot of [materializedSkillsRoot(codexHome), join(codexHome, ".claude", "skills")]) {
+    await rm(skillsRoot, { recursive: true, force: true });
+    await mkdir(skillsRoot, { recursive: true });
+    for (const skill of skills ?? []) {
+      const skillDir = join(skillsRoot, safeSkillDirectoryName(skill.name));
+      await mkdir(skillDir, { recursive: true });
+      await writeFile(join(skillDir, "SKILL.md"), skillMarkdown(skill), "utf8");
+      for (const [relativePath, content] of Object.entries(skill.files ?? {})) {
+        const filePath = safeSkillFilePath(skillDir, relativePath);
+        await mkdir(dirname(filePath), { recursive: true });
+        await writeFile(filePath, content, "utf8");
+      }
     }
   }
 }
