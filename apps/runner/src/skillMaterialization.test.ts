@@ -32,9 +32,11 @@ describe("skill materialization", () => {
       sources: ["default"]
     }]);
 
-    const root = join(codexHome, ".agents", "skills", "aisevak-cli");
-    expect(await readFile(join(root, "SKILL.md"), "utf8")).toContain("# Aisevak CLI");
-    expect(await readFile(join(root, "references", "commands.md"), "utf8")).toContain("aisevak tasks create");
-    expect(await readFile(join(root, "agents", "openai.yaml"), "utf8")).toContain("$aisevak-cli");
+    // Codex reads .agents/skills; Claude Code reads .claude/skills.
+    for (const root of [join(codexHome, ".agents", "skills", "aisevak-cli"), join(codexHome, ".claude", "skills", "aisevak-cli")]) {
+      expect(await readFile(join(root, "SKILL.md"), "utf8")).toContain("# Aisevak CLI");
+      expect(await readFile(join(root, "references", "commands.md"), "utf8")).toContain("aisevak tasks create");
+      expect(await readFile(join(root, "agents", "openai.yaml"), "utf8")).toContain("$aisevak-cli");
+    }
   });
 });

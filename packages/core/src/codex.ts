@@ -105,8 +105,8 @@ function skillPromptSection(skills: CodexPromptOptions["skills"]): string[] {
   return [
     "",
     "# Available Skills",
-    "The following skills are installed for this session. Invoke a skill explicitly with `$skill-name` when it is directly useful, or use it implicitly when its description matches the work.",
-    ...activeSkills.map((skill) => `- $${skill.name}: ${skill.description}`)
+    "Use a skill when its description matches the work. Each skill's instructions are in `$AISEVAK_SKILLS_DIR/<name>/SKILL.md`.",
+    ...activeSkills.map((skill) => `- ${skill.name}: ${skill.description}`)
   ];
 }
 
