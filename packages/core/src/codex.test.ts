@@ -4,6 +4,7 @@ import {
   buildCodexConfigToml,
   buildCodexPrompt,
   buildDispatcherPrompt,
+  formatDispatcherTasks,
   redactSecrets
 } from "./codex.js";
 
@@ -62,12 +63,67 @@ describe("codex helpers", () => {
   it("tells dispatchers how to complete answer-only tasks", () => {
     const prompt = buildDispatcherPrompt({
       dispatcherInstructions: "Route the board.",
-      tasksJson: "[]",
+      tasks: [],
       agentsJson: "[]",
       projectsJson: "[]"
     });
     expect(prompt).toContain("aisevak task complete TASK-123");
     expect(prompt).toContain("If you can fully answer a task without a worker run");
+  });
+
+  it("lists the board as one line per task with a body preview", () => {
+    const prompt = buildDispatcherPrompt({
+      dispatcherInstructions: "Route the board.",
+      tasks: [
+        {
+          number: 12,
+          title: "Check the \"deploy\"",
+          status: "needs_attention",
+          agent_name: "Builder",
+          project_name: "desktop",
+          parent_task_number: 3,
+          active_child_count: 0,
+          active_assignment_count: 1,
+          assignments: [{ status: "running" }, { status: "completed" }],
+          latest_worker_status: "failed",
+          body: `First line\n\n${"x".repeat(400)}`
+        },
+        { number: 13, title: "Quiet", status: "open", agent_name: "Auto-route", body: "" }
+      ],
+      agentsJson: "[]",
+      projectsJson: "[]"
+    });
+    expect(prompt).toContain(
+      'TASK-12 [needs_attention] "Check the \\"deploy\\"" agent=Builder project=desktop parent=TASK-3 ' +
+        "assignments=2 (1 active; running, completed) latest=failed — First line xxx"
+    );
+    expect(prompt).toContain('TASK-13 [open] "Quiet" agent=Auto-route\n');
+    expect(prompt).not.toContain("x".repeat(200));
+    expect(prompt).toContain("aisevak task show TASK-123");
+    expect(prompt).toContain("aisevak content TASK-123");
+    expect(prompt).not.toContain("aisevak context");
+  });
+
+  it("cuts a preview between characters, never inside an emoji", () => {
+    const line = formatDispatcherTasks([{ number: 1, title: "t", status: "open", body: `${"a".repeat(159)}😀😀` }]);
+    expect(line.endsWith(`${"a".repeat(159)}😀…`)).toBe(true);
+  });
+
+  it("gives a single-task dispatch the target's full body", () => {
+    const body = `Full ${"y".repeat(300)}`;
+    const prompt = buildDispatcherPrompt({
+      dispatcherInstructions: "Route the board.",
+      targetTaskNumber: 7,
+      targetTaskBody: body,
+      tasks: [{ number: 7, title: "Target", status: "open", body }],
+      agentsJson: "[]",
+      projectsJson: "[]"
+    });
+    expect(prompt).toContain(`# TASK-7 Body\n${body}`);
+  });
+
+  it("says when the board is empty", () => {
+    expect(formatDispatcherTasks([])).toBe("No tasks.");
   });
 
   it("redacts configured secrets", () => {

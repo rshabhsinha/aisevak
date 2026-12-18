@@ -1497,7 +1497,7 @@ export async function enqueueDispatcherHeartbeat(pool: DbPool): Promise<void> {
   const skillsSnapshot = await resolveAgentSkills(pool, dispatcher.id);
   const prompt = buildDispatcherPrompt({
     dispatcherInstructions: dispatcher.instructions,
-    tasksJson: JSON.stringify(context.tasks, null, 2),
+    tasks: context.tasks,
     agentsJson: JSON.stringify(context.agents, null, 2),
     projectsJson: JSON.stringify(context.projects, null, 2),
     skills: skillsSnapshot.map((skill) => ({ name: skill.name, description: skill.description }))

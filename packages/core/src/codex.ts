@@ -65,7 +65,8 @@ export function buildDispatcherPrompt(options: DispatcherPromptOptions): string 
     "",
     "# Available Board Tools",
     "Use the `aisevak` CLI that is already on PATH. Do not write directly to the database.",
-    "- `aisevak context` prints the current task, project, and agent state.",
+    "- `aisevak task show TASK-123` prints one task's fields, assignments and the start of its body.",
+    "- `aisevak content TASK-123 [--cursor C]` prints a task's body a page at a time; repeat with `nextCursor` until it is null.",
     "- `aisevak task assign TASK-123 --agent \"Builder\" --run` assigns a worker and queues that worker run.",
     "- `aisevak task attention TASK-123 \"reason\"` moves a task to Needs attention with a comment.",
     "- `aisevak task comment TASK-123 \"note\"` leaves a task comment.",
@@ -83,9 +84,13 @@ export function buildDispatcherPrompt(options: DispatcherPromptOptions): string 
     options.targetTaskNumber
       ? `This is a user-requested single-task dispatch. Focus on TASK-${options.targetTaskNumber}.`
       : "This is a heartbeat dispatch. Review Todo and Needs attention tasks.",
+    ...(options.targetTaskNumber && options.targetTaskBody?.trim()
+      ? ["", `# TASK-${options.targetTaskNumber} Body`, options.targetTaskBody.trim()]
+      : []),
     "",
-    "# Current Tasks JSON",
-    options.tasksJson,
+    "# Current Tasks",
+    "One line per task: number, [status], title, agent, then project, parent, children, assignments and latest worker run when set, and the start of its body. Read a task with `aisevak task show` and `aisevak content` before acting on it.",
+    formatDispatcherTasks(options.tasks),
     "",
     "# Available Agents JSON",
     options.agentsJson,
@@ -97,6 +102,36 @@ export function buildDispatcherPrompt(options: DispatcherPromptOptions): string 
   ];
 
   return lines.filter((line): line is string => line !== undefined).join("\n");
+}
+
+const TASK_PREVIEW_CHARS = 160;
+
+// The dispatcher sees every actionable task on each heartbeat, so the board
+// goes in as one line per task; `aisevak task show` has the rest.
+export function formatDispatcherTasks(tasks: Array<Record<string, unknown>>): string {
+  if (tasks.length === 0) return "No tasks.";
+  return tasks.map(formatDispatcherTask).join("\n");
+}
+
+function formatDispatcherTask(task: Record<string, unknown>): string {
+  const text = (value: unknown) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "");
+  const count = (value: unknown) => Number(value ?? 0);
+  const assignments = Array.isArray(task.assignments) ? (task.assignments as Array<Record<string, unknown>>) : [];
+  const assignmentStates = [...new Set(assignments.map((assignment) => text(assignment.status)).filter(Boolean))];
+  const parts = [
+    `TASK-${task.number} [${text(task.status)}] ${JSON.stringify(text(task.title))}`,
+    `agent=${text(task.agent_name) || "none"}`,
+    text(task.project_name) && `project=${text(task.project_name)}`,
+    task.parent_task_number != null && `parent=TASK-${task.parent_task_number}`,
+    count(task.active_child_count) > 0 && `children=${count(task.active_child_count)}`,
+    assignments.length > 0 &&
+      `assignments=${assignments.length} (${count(task.active_assignment_count)} active; ${assignmentStates.join(", ")})`,
+    text(task.latest_worker_status) && `latest=${text(task.latest_worker_status)}`
+  ];
+  const body = text(task.body);
+  const chars = Array.from(body);
+  const preview = chars.length > TASK_PREVIEW_CHARS ? `${chars.slice(0, TASK_PREVIEW_CHARS).join("")}…` : body;
+  return [...parts.filter(Boolean), preview && `— ${preview}`].filter(Boolean).join(" ");
 }
 
 function skillPromptSection(skills: CodexPromptOptions["skills"]): string[] {
