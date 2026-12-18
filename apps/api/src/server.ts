@@ -4826,7 +4826,8 @@ async function queueDispatcherRun(
     const prompt = buildDispatcherPrompt({
       dispatcherInstructions: dispatcher.instructions,
       targetTaskNumber: targetTask?.number ?? null,
-      tasksJson: JSON.stringify(context.tasks, null, 2),
+      targetTaskBody: targetTask?.body ?? null,
+      tasks: context.tasks,
       agentsJson: JSON.stringify(context.agents, null, 2),
       projectsJson: JSON.stringify(context.projects, null, 2),
       skills: skillsSnapshot.map((skill) => ({ name: skill.name, description: skill.description }))

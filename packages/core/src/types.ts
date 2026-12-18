@@ -53,9 +53,10 @@ export interface CodexPromptOptions {
 
 export interface DispatcherPromptOptions {
   dispatcherInstructions: string;
-  tasksJson: string;
+  tasks: Array<Record<string, unknown>>;
   agentsJson: string;
   projectsJson: string;
   targetTaskNumber?: number | null;
+  targetTaskBody?: string | null;
   skills?: CodexSkillReference[];
 }
