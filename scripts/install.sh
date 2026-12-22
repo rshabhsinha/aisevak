@@ -175,7 +175,7 @@ install_harness_clis() {
     # Agent SDK and its platform-native Claude Code executable. The runner
     # executes it on the host, so it is not published into HARNESS_BIN_DIR.
     # Pinned for reproducible releases; override with CLAUDE_AGENT_ACP_VERSION.
-    local claude_acp_version="${CLAUDE_AGENT_ACP_VERSION:-0.91.0}"
+    local claude_acp_version="${CLAUDE_AGENT_ACP_VERSION:-0.119.0}"
     local node_major
     node_major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
     if (( node_major < 22 )); then

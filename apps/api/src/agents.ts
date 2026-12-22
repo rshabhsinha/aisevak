@@ -64,7 +64,7 @@ export function planAgentModelUpdate(input: {
   }
   const effective = model ?? input.currentModel;
   const error = input.driver === "claude" && !isClaudeModelId(effective)
-    ? `Claude Code agents need a Claude model such as claude-opus-5-5, not ${effective}`
+    ? `Claude Code agents need a Claude model such as claude-opus-5-6, not ${effective}`
     : null;
   return { model, modelOptions, error };
 }

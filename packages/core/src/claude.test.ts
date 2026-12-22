@@ -19,7 +19,7 @@ describe("Claude Code harness helpers", () => {
   it("defaults the catalog to Opus 5.5 at medium effort", () => {
     const { defaultModel, models } = applyClaudeModelDefaults();
     expect(defaultModel).toBe(DEFAULT_CLAUDE_MODEL);
-    const opus = models.find((model) => model.id === "claude-opus-5-5");
+    const opus = models.find((model) => model.id === "claude-opus-5-6");
     expect(opus?.badge).toBe("Default");
     const effort = opus?.options?.find((option) => option.id === "reasoningEffort");
     expect(effort?.defaultValue).toBe("medium");
@@ -90,11 +90,11 @@ describe("Claude Code harness helpers", () => {
     expect(isClaudeModelId("")).toBe(false);
   });
 
-  it("defaults a Claude Code agent to Opus 5.5 at medium effort", () => {
-    expect(defaultModelForDriver("claude", "gpt-5.6-luna")).toBe("claude-opus-5-5");
+  it("defaults a Claude Code agent to Opus 5.6 at medium effort", () => {
+    expect(defaultModelForDriver("claude", "gpt-5.6-luna")).toBe("claude-opus-5-6");
     expect(defaultModelForDriver("claude", "claude-sonnet-5-5")).toBe("claude-sonnet-5-5");
     expect(defaultModelForDriver("codex", "gpt-5.6-luna")).toBe("gpt-5.6-luna");
-    expect(defaultHarnessModelOptions("claude-opus-5-5")).toEqual([{ id: "reasoningEffort", value: "medium" }]);
+    expect(defaultHarnessModelOptions("claude-opus-5-6")).toEqual([{ id: "reasoningEffort", value: "medium" }]);
     expect(defaultHarnessModelOptions("claude-sonnet-5-5")).toEqual([{ id: "reasoningEffort", value: "high" }]);
     expect(defaultHarnessModelOptions("gpt-5.6-luna")).toEqual([{ id: "reasoningEffort", value: "max" }]);
   });

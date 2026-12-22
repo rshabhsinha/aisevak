@@ -40,9 +40,9 @@ describe("agentDeletionBlockReason", () => {
 });
 
 describe("planAgentModelUpdate", () => {
-  it("moves a Codex agent onto Claude Code with Opus 5.5 at medium effort", () => {
+  it("moves a Codex agent onto Claude Code with Opus 5.6 at medium effort", () => {
     expect(planAgentModelUpdate({ driver: "claude", previousDriver: "codex", currentModel: "gpt-5.6-luna", requestedModel: null, requestedOptions: null }))
-      .toEqual({ model: "claude-opus-5-5", modelOptions: [{ id: "reasoningEffort", value: "medium" }], error: null });
+      .toEqual({ model: "claude-opus-5-6", modelOptions: [{ id: "reasoningEffort", value: "medium" }], error: null });
   });
 
   it("keeps explicit Claude choices and options", () => {

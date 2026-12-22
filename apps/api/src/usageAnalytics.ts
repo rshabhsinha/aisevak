@@ -416,6 +416,7 @@ const BUNDLED_PRICES: Record<string, ModelPricing> = {
   "gpt-5.6-luna": { input: 0.2, cachedInput: 0.02, cacheWrite: 0.25, output: 1.2 },
   "gpt-5.5": { input: 5, cachedInput: 0.5, cacheWrite: 5, output: 30 },
   "claude-fable-5-1": { input: 10, cachedInput: 0.25, cacheWrite: 12.5, output: 50 },
+  "claude-opus-5-6": { input: 4, cachedInput: 0.2, cacheWrite: 5, output: 20 },
   "claude-opus-5-5": { input: 4, cachedInput: 0.2, cacheWrite: 5, output: 20 },
   "claude-opus-5": { input: 5, cachedInput: 0.5, cacheWrite: 6.25, output: 25 },
   "claude-sonnet-5-5": { input: 2, cachedInput: 0.1, cacheWrite: 2.5, output: 10 },
