@@ -176,6 +176,10 @@ export async function runHarnessTurn(input: {
       // auth methods are interactive terminal logins, so skip `authenticate`.
       authMethodId: null,
       skipAuthenticate: true,
+      // Every tool call is sent to the runner, which approves it
+      // (acpPermissionDecision). claude-agent-acp 0.119.0 otherwise starts new
+      // sessions in "auto", where Claude Code can refuse actions itself.
+      sessionMode: "default",
       connectionTag: input.connectionTag
     });
   }
