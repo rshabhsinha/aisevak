@@ -10,6 +10,8 @@ import { parseUsageLimit } from "./providerLimits.js";
 import type { AppServerTurnInput, AppServerTurnOptions, AppServerTurnResult } from "./appServerClient.js";
 
 export interface AcpTurnOptions extends Omit<AppServerTurnOptions, "codexBinary" | "codexHome"> {
+  /** Permission mode set on every turn, so it never depends on the adapter's default. */
+  sessionMode?: string;
   binary: string;
   args: string[];
   runtimeHome: string;
@@ -263,6 +265,11 @@ class PersistentAcpSession {
       }
       await options.onThreadId(this.sessionId);
       await this.applyModel(options);
+      // After the model, because a model change can change the mode. A failure
+      // fails the turn: it must not run under another permission policy.
+      if (options.sessionMode) {
+        await this.request("session/set_mode", { sessionId: this.sessionId, modeId: options.sessionMode });
+      }
 
       // Read image attachments before taking the launch fence, which holds row
       // locks until the prompt is sent. acpPromptContent never throws.

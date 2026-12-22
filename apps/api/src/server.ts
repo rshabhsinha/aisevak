@@ -3825,7 +3825,7 @@ async function providerDriver(pool: Pick<DbPool, "query">, providerInstanceId: s
 
 function assertModelFitsDriver(driver: string, model: string): void {
   if (driver === "claude" && !isClaudeModelId(model)) {
-    throwBadRequest(`Claude Code agents need a Claude model such as claude-opus-5-5, not ${model}`);
+    throwBadRequest(`Claude Code agents need a Claude model such as claude-opus-5-6, not ${model}`);
   }
 }
 

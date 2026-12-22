@@ -56,7 +56,7 @@ export async function materializeHarnessAuth(
   const secretName = (baseName: string) => providerInstanceSecretName(baseName, providerInstanceId);
   if (driver === "claude") {
     if (model && !isClaudeModelId(model)) {
-      throw new Error(`Claude Code cannot run ${model}. Give this agent a Claude model such as claude-opus-5-5.`);
+      throw new Error(`Claude Code cannot run ${model}. Give this agent a Claude model such as claude-opus-5-6.`);
     }
     const credential = (await readInternalSecret(pool, secretName(CLAUDE_CODE_TOKEN_SECRET_NAME), secretKey))?.trim();
     if (!credential) {
@@ -176,6 +176,10 @@ export async function runHarnessTurn(input: {
       // auth methods are interactive terminal logins, so skip `authenticate`.
       authMethodId: null,
       skipAuthenticate: true,
+      // Every tool call is sent to the runner, which approves it
+      // (acpPermissionDecision). claude-agent-acp 0.119.0 otherwise starts new
+      // sessions in "auto", where Claude Code can refuse actions itself.
+      sessionMode: "default",
       connectionTag: input.connectionTag
     });
   }

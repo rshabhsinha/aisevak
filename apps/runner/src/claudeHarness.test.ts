@@ -50,6 +50,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (m.method === 'authenticate') return reply({ error: { code: -32603, message: 'Method not implemented.' } });
   if (m.method === 'session/new') return reply({ result: { sessionId: 'claude-session-1' } });
   if (m.method === 'session/set_model') return reply({ error: { code: -32601, message: 'Method not found' } });
+  if (m.method === 'session/load') return reply({ result: {} });
+  if (m.method === 'session/set_mode') return reply(process.env.FAKE_REFUSE_MODE ? { error: { code: -32602, message: 'mode refused' } } : { result: {} });
   if (m.method === 'session/set_config_option') return reply({ result: { configOptions: [] } });
   if (m.method === 'session/prompt') {
     console.log(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'claude-session-1',
@@ -89,6 +91,39 @@ describe("Claude Code harness", () => {
     const root = await mkdtemp(join(tmpdir(), "aisevak-claude-")); roots.push(root);
     await expect(materializeHarnessAuth(poolWith(), "claude", root, secretKey, {}, "claude-opus-5-5"))
       .rejects.toThrow(/Settings > Claude Code/);
+  });
+
+  it.each([
+    { name: "a new session", threadId: null, refuse: false },
+    { name: "a loaded session", threadId: "claude-session-1", refuse: false },
+    { name: "a refused mode, which fails the turn", threadId: null, refuse: true }
+  ])("sets the default permission mode before the prompt: $name", async ({ threadId, refuse }) => {
+    const root = await mkdtemp(join(tmpdir(), "aisevak-claude-")); roots.push(root);
+    const { binary, log } = await fakeAdapter(root);
+    const auth = await materializeHarnessAuth(poolWith(OAUTH), "claude", root, secretKey, { PATH: process.env.PATH }, "claude-opus-5-6");
+    const env = { ...auth.env, ...(refuse ? { FAKE_REFUSE_MODE: "1" } : {}) };
+    const result = await runHarnessTurn({
+      driver: "claude",
+      cursorBinary: "unused", openCodeBinary: "unused", devinBinary: "unused",
+      claudeBinary: binary, acpEnv: env, connectionTag: auth.connectionTag,
+      options: {
+        codexBinary: "unused", cwd: root, codexHome: root, model: "claude-opus-5-6", threadId,
+        prompt: "go", env, secrets: auth.secrets,
+        onLine: async () => {}, onThreadId: async () => {}, shouldCancel: async () => false
+      }
+    });
+    const seen = await requests(log);
+    const methods = seen.map((request) => request.method);
+    expect(methods).toContain(threadId ? "session/load" : "session/new");
+    expect(seen.find((request) => request.method === "session/set_mode")?.params)
+      .toEqual({ sessionId: "claude-session-1", modeId: "default" });
+    if (refuse) {
+      expect(result.status).toBe("failed");
+      expect(methods).not.toContain("session/prompt");
+    } else {
+      expect(result.status).toBe("completed");
+      expect(methods.indexOf("session/set_mode")).toBeLessThan(methods.indexOf("session/prompt"));
+    }
   });
 
   it("runs a turn on the requested model and effort, redacts the credential, and restarts on rotation", async () => {

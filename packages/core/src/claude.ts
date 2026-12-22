@@ -9,19 +9,25 @@ import type { ModelOptionSelection } from "./types.js";
 // an Anthropic Console API key (sk-ant-api…). The kind is derived from the
 // prefix at launch time, so switching between them is a single save.
 export const CLAUDE_CODE_TOKEN_SECRET_NAME = "claude_code_token";
-export const DEFAULT_CLAUDE_MODEL = "claude-opus-5-5";
+export const DEFAULT_CLAUDE_MODEL = "claude-opus-5-6";
 
 // Claude Code is driven over ACP by `claude-agent-acp`. It reports its own
 // model and effort options per session; this catalog is what the control room
 // offers, and the adapter resolves these full model IDs onto its options.
-// Effort defaults follow each model's API default (Opus 5.5 and Haiku 5.5
-// default to medium; Fable 5.1 and Sonnet 5.5 to high).
+// Effort defaults follow each model's API default (Opus 5.6, Opus 5.5 and
+// Haiku 5.5 default to medium; Fable 5.1 and Sonnet 5.5 to high).
 export const CLAUDE_HARNESS_MODELS: CodexHarnessModel[] = [
+  {
+    id: "claude-opus-5-6",
+    label: "Claude Opus 5.6",
+    description: "Anthropic's default Opus model for agentic coding.",
+    badge: "Default",
+    options: reasoningEffortOptions("medium", "max")
+  },
   {
     id: "claude-opus-5-5",
     label: "Claude Opus 5.5",
-    description: "Anthropic's default Opus model for agentic coding.",
-    badge: "Default",
+    description: "The previous Opus model.",
     options: reasoningEffortOptions("medium", "max")
   },
   {
@@ -67,7 +73,7 @@ export function defaultModelForDriver(driver: string, fallbackModel: string): st
 }
 
 // Default model options for any harness model: Claude catalog entries carry
-// their own effort defaults (Opus 5.5 → medium); everything else keeps the
+// their own effort defaults (Opus 5.6 → medium); everything else keeps the
 // Codex defaults it had before.
 export function defaultHarnessModelOptions(model: string | null | undefined): ModelOptionSelection[] {
   const claude = CLAUDE_HARNESS_MODELS.find((entry) => entry.id === model?.trim());
