@@ -30,6 +30,9 @@ export interface AcpTurnOptions extends Omit<AppServerTurnOptions, "codexBinary"
   // credential or model from the environment (Claude Code) set this so a new
   // credential or model starts a fresh process instead of reusing the old one.
   connectionTag?: string | null;
+  // How long a finished session that started background work may stay quiet
+  // before it is closed.
+  retiredSessionIdleMs?: number;
 }
 
 const sessions = new Map<string, PersistentAcpSession>();
@@ -116,6 +119,22 @@ export function acpSupportsImages(initializeResult: unknown): boolean {
   return capabilities?.promptCapabilities?.image === true;
 }
 
+function acpSupportsSessionClose(initializeResult: unknown): boolean {
+  const capabilities = (initializeResult as { agentCapabilities?: { sessionCapabilities?: { close?: unknown } } } | null)
+    ?.agentCapabilities;
+  return Boolean(capabilities?.sessionCapabilities?.close);
+}
+
+// claude-agent-acp reports work that outlives its tool call in the tool's
+// response: a background command's task id, or `isAsync` for a subagent.
+function startsBackgroundWork(message: Record<string, unknown>): boolean {
+  const update = (message.params as { update?: { _meta?: { claudeCode?: { toolName?: unknown; toolResponse?: unknown } } } } | undefined)?.update;
+  const tool = update?._meta?.claudeCode;
+  if (tool?.toolName === "Monitor") return true;
+  const response = tool?.toolResponse as { backgroundTaskId?: unknown; isAsync?: unknown } | null | undefined;
+  return Boolean(response && typeof response === "object" && (response.backgroundTaskId || response.isAsync === true));
+}
+
 class PersistentAcpSession {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly pending = new Map<string, PendingRequest>();
@@ -127,6 +146,13 @@ class PersistentAcpSession {
   private initializePromise: Promise<void> | null = null;
   // From the `initialize` result: whether `session/prompt` accepts image blocks.
   private supportsImages = false;
+  // From the `initialize` result: whether the harness accepts `session/close`.
+  private supportsSessionClose = false;
+  // Sessions that started background work, which closing them would kill.
+  private readonly backgroundSessions = new Set<string>();
+  // Finished sessions kept open for their background work, by the timer that
+  // closes them once they go quiet.
+  private readonly retiredSessions = new Map<string, NodeJS.Timeout>();
   private sessionId: string | null = null;
   // The last cost total seen per session, so each reading can carry the
   // spend since the previous one.
@@ -222,8 +248,13 @@ class PersistentAcpSession {
       // ownership change cleared it. The process may still hold the previous
       // session; continuing it would silently undo the refresh and write the
       // old id back (a long-lived thread kept one session for days).
-      if (!options.threadId) this.sessionId = null;
+      // Either way, a session this turn does not continue is finished here.
+      if (this.sessionId && this.sessionId !== options.threadId) {
+        this.retireSession(this.sessionId, options.retiredSessionIdleMs);
+        this.sessionId = null;
+      }
       if (options.threadId) {
+        this.keepSession(options.threadId);
         loadingSession = true;
         this.replaying = true;
         try {
@@ -243,6 +274,8 @@ class PersistentAcpSession {
             error: error instanceof Error ? error.message : String(error)
           });
           this.sessionId = null;
+          // The process may still hold the session it could not load again.
+          this.retireSession(options.threadId, options.retiredSessionIdleMs);
         } finally {
           loadingSession = false;
           this.replaying = false;
@@ -424,12 +457,58 @@ class PersistentAcpSession {
       this.isRunning = false;
       this.lastUsedAt = Date.now();
       this.onNotification = null;
+      if (options.oneShot && this.sessionId) {
+        this.retireSession(this.sessionId, options.retiredSessionIdleMs);
+        this.sessionId = null;
+      }
     }
+  }
+
+  // Each open session holds its own harness process (Claude Code runs one per
+  // session), so a session nothing continues is closed. Its transcript stays,
+  // and session/load can still resume it. A session with background work is
+  // closed only after it has been quiet for as long as an idle harness is kept.
+  private retireSession(sessionId: string, idleMs = ACP_SESSION_IDLE_MS): void {
+    if (this.closed || !this.supportsSessionClose) return;
+    this.keepSession(sessionId);
+    if (!this.backgroundSessions.has(sessionId)) {
+      this.closeSession(sessionId);
+      return;
+    }
+    const timer = setTimeout(() => this.closeSession(sessionId), idleMs);
+    timer.unref();
+    this.retiredSessions.set(sessionId, timer);
+  }
+
+  private keepSession(sessionId: string): void {
+    clearTimeout(this.retiredSessions.get(sessionId));
+    this.retiredSessions.delete(sessionId);
+  }
+
+  private closeSession(sessionId: string): void {
+    this.retiredSessions.delete(sessionId);
+    this.backgroundSessions.delete(sessionId);
+    void this.request("session/close", { sessionId }).catch((error: unknown) => {
+      if (this.closed) return;
+      console.warn("Could not close a finished ACP session", {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error)
+      });
+    });
+  }
+
+  private noteSessionActivity(message: Record<string, unknown>): void {
+    const sessionId = (message.params as { sessionId?: unknown } | undefined)?.sessionId;
+    if (typeof sessionId !== "string") return;
+    if (startsBackgroundWork(message)) this.backgroundSessions.add(sessionId);
+    this.retiredSessions.get(sessionId)?.refresh();
   }
 
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    for (const timer of this.retiredSessions.values()) clearTimeout(timer);
+    this.retiredSessions.clear();
     this.rejectPending(new Error("ACP session closed"));
     this.child.kill("SIGTERM");
     await this.closePromise;
@@ -440,6 +519,7 @@ class PersistentAcpSession {
       this.initializePromise = (async () => {
         const result = await this.request("initialize", buildAcpInitializeParams());
         this.supportsImages = acpSupportsImages(result);
+        this.supportsSessionClose = acpSupportsSessionClose(result);
         const methods = Array.isArray((result as { authMethods?: unknown }).authMethods)
           ? ((result as { authMethods: Array<{ id?: string }> }).authMethods ?? [])
           : [];
@@ -487,6 +567,8 @@ class PersistentAcpSession {
     try {
       message = JSON.parse(trimmed) as Record<string, unknown>;
     } catch { /* Malformed output still reaches the event log as a parse error. */ }
+    // A replayed transcript describes work that ended with its old process.
+    if (message && !this.replaying) this.noteSessionActivity(message);
     const recovered =
       message?.method === undefined &&
       message?.id !== undefined &&
