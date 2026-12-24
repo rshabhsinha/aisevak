@@ -159,7 +159,8 @@ class PersistentAcpSession {
   // The last cost total seen per session, so each reading can carry the
   // spend since the previous one.
   private readonly reportedCost = new Map<string, number>();
-  private replaying = false;
+  // The session whose stored history session/load is replaying, if any.
+  private replaying: string | null = null;
   lastUsedAt = Date.now();
   isRunning = false;
   private lastActivityAt = Date.now();
@@ -258,7 +259,7 @@ class PersistentAcpSession {
       if (options.threadId) {
         this.keepSession(options.threadId);
         loadingSession = true;
-        this.replaying = true;
+        this.replaying = options.threadId;
         try {
           await this.request("session/load", {
             sessionId: options.threadId,
@@ -280,7 +281,7 @@ class PersistentAcpSession {
           this.retireSession(options.threadId, options.retiredSessionIdleMs);
         } finally {
           loadingSession = false;
-          this.replaying = false;
+          this.replaying = null;
         }
       }
       let createdSession = false;
@@ -501,7 +502,9 @@ class PersistentAcpSession {
 
   private noteSessionActivity(message: Record<string, unknown>): void {
     const sessionId = (message.params as { sessionId?: unknown } | undefined)?.sessionId;
-    if (typeof sessionId !== "string") return;
+    // A replayed transcript describes work that ended with its old process.
+    // Other sessions are live while one loads.
+    if (typeof sessionId !== "string" || sessionId === this.replaying) return;
     if (startsBackgroundWork(message)) this.backgroundSessions.add(sessionId);
     this.retiredSessions.get(sessionId)?.refresh();
   }
@@ -569,8 +572,7 @@ class PersistentAcpSession {
     try {
       message = JSON.parse(trimmed) as Record<string, unknown>;
     } catch { /* Malformed output still reaches the event log as a parse error. */ }
-    // A replayed transcript describes work that ended with its old process.
-    if (message && !this.replaying) this.noteSessionActivity(message);
+    if (message) this.noteSessionActivity(message);
     const recovered =
       message?.method === undefined &&
       message?.id !== undefined &&
@@ -592,7 +594,10 @@ class PersistentAcpSession {
       : turnCost !== undefined
         ? JSON.stringify({ ...message, aisevakTurnCost: turnCost })
         : trimmed;
-    void this.onNotification?.(persisted).catch((error: unknown) => {
+    // The reply to closing an old session is not part of the current turn.
+    const closeReply = message?.method === undefined && message?.id !== undefined &&
+      this.pending.get(String(message.id))?.method === "session/close";
+    if (!closeReply) void this.onNotification?.(persisted).catch((error: unknown) => {
       this.rejectPending(error instanceof Error ? error : new Error(String(error)));
       void this.close().catch(() => undefined);
     });

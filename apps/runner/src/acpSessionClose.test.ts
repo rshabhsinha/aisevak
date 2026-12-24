@@ -20,9 +20,17 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   const sid = m.params.sessionId;
   if (m.method === 'initialize') { out({id:m.id,result:{agentCapabilities:{sessionCapabilities:process.env.NO_CLOSE ? {} : {close:{}}}}}); return; }
   if (m.method === 'session/new') { const id = 's' + (++created); start(id); out({id:m.id,result:{sessionId:id}}); return; }
-  if (m.method === 'session/load') { if (process.env.LOAD_FAILS) out({id:m.id,error:{message:'cannot load'}}); else { start(sid); out({id:m.id,result:{}}); } return; }
+  if (m.method === 'session/load') { if (process.env.LOAD_FAILS) out({id:m.id,error:{message:'cannot load'}}); else {
+    start(sid);
+    // LIVE_DURING_LOAD: another session is active while this one loads.
+    // REPLAY_BG: this session's transcript contains a background command.
+    if (process.env.LIVE_DURING_LOAD) update(process.env.LIVE_DURING_LOAD, {sessionUpdate:'agent_message_chunk',content:{type:'text',text:'still working'}});
+    if (process.env.REPLAY_BG) update(sid, {sessionUpdate:'tool_call_update',toolCallId:'t0',_meta:{claudeCode:{toolName:'Bash',toolResponse:{backgroundTaskId:'b0'}}}});
+    setTimeout(() => out({id:m.id,result:{}}), Number(process.env.LOAD_MS || 0));
+  } return; }
   if (m.method === 'session/close') {
     if (process.env.NO_CLOSE) { out({method:'unexpected_close'}); return; }
+    if (process.env.CLOSE_FAILS) { out({id:m.id,error:{message:'cannot close'}}); return; }
     open.get(sid)?.kill(); open.delete(sid); out({id:m.id,result:{}}); return;
   }
   if (m.method === 'session/prompt') {
@@ -45,7 +53,7 @@ beforeEach(async () => {
   pids = {};
   costs = [];
 });
-afterEach(async () => { await closeAllAcpSessions(); await rm(home, { recursive: true, force: true }); });
+afterEach(async () => { vi.restoreAllMocks(); await closeAllAcpSessions(); await rm(home, { recursive: true, force: true }); });
 
 function turn(overrides: Partial<Parameters<typeof runAcpTurn>[0]> = {}) {
   return runAcpTurn({
@@ -113,6 +121,38 @@ it("does not close a session with background work that a later turn resumed", as
   await turn({ threadId: "s1" });
   await pause(900);
   expect(alive(pids.s1)).toBe(true);
+});
+
+it("counts a finished session's activity while another session loads", async () => {
+  const env = { ...process.env, LIVE_DURING_LOAD: "s1", LOAD_MS: "1400" };
+  await turn({ env, prompt: "bg" });
+  await turn({ env, retiredSessionIdleMs: 2_000 });
+  await pause(1_200);
+  // s1 reports activity as this load starts, and its first 2 seconds pass
+  // before the load ends.
+  await turn({ env, threadId: "s2" });
+  expect(alive(pids.s1)).toBe(true);
+  await vi.waitFor(() => expect(alive(pids.s1)).toBe(false), 5_000);
+});
+
+it("does not take a background command in a replayed transcript for running work", async () => {
+  const env = { ...process.env, REPLAY_BG: "1" };
+  await turn({ env });
+  await turn({ env, threadId: "s1" });
+  await turn({ env });
+  await vi.waitFor(() => expect(alive(pids.s1)).toBe(false), 5_000);
+});
+
+it("keeps a failed close of an old session out of the current turn", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const env = { ...process.env, CLOSE_FAILS: "1" };
+  await turn({ env });
+  const lines: string[] = [];
+  const result = await turn({ env, onLine: async (line) => { lines.push(line); } });
+  expect(result).toMatchObject({ status: "completed", threadId: "s2" });
+  expect(warn).toHaveBeenCalledWith("Could not close a finished ACP session", { sessionId: "s1", error: "cannot close" });
+  expect(lines.filter((line) => line.includes("cannot close"))).toEqual([]);
+  expect(result.rawStdout).not.toContain("cannot close");
 });
 
 it("closes a session the harness still holds but could not load again", async () => {
