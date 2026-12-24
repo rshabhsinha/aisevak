@@ -126,13 +126,15 @@ function acpSupportsSessionClose(initializeResult: unknown): boolean {
 }
 
 // claude-agent-acp reports work that outlives its tool call in the tool's
-// response: a background command's task id, or `isAsync` for a subagent.
+// response: a background command's task id, or "async_launched" for a subagent
+// or a local workflow. A monitor returns only a task id, so it goes by name.
 function startsBackgroundWork(message: Record<string, unknown>): boolean {
   const update = (message.params as { update?: { _meta?: { claudeCode?: { toolName?: unknown; toolResponse?: unknown } } } } | undefined)?.update;
   const tool = update?._meta?.claudeCode;
   if (tool?.toolName === "Monitor") return true;
-  const response = tool?.toolResponse as { backgroundTaskId?: unknown; isAsync?: unknown } | null | undefined;
-  return Boolean(response && typeof response === "object" && (response.backgroundTaskId || response.isAsync === true));
+  const response = tool?.toolResponse as { backgroundTaskId?: unknown; isAsync?: unknown; status?: unknown } | null | undefined;
+  return Boolean(response && typeof response === "object" &&
+    (response.backgroundTaskId || response.isAsync === true || response.status === "async_launched"));
 }
 
 class PersistentAcpSession {

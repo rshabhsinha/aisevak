@@ -6,7 +6,8 @@ import { closeAllAcpSessions, runAcpTurn } from "./acpClient.js";
 
 // Like claude-agent-acp, this harness runs one process per open session until
 // session/close. Every prompt replies with the pids of the open sessions.
-// "bg" reports a background command in the shape claude-agent-acp 0.119.0 uses.
+// "bg" reports background work with the tool response in FAKE_TOOL (by default
+// a background command), in the shape claude-agent-acp 0.119.0 uses.
 const FAKE_HARNESS = `const readline = require('node:readline');
 const { spawn } = require('node:child_process');
 const open = new Map();
@@ -25,7 +26,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     open.get(sid)?.kill(); open.delete(sid); out({id:m.id,result:{}}); return;
   }
   if (m.method === 'session/prompt') {
-    if (m.params.prompt[0].text === 'bg') update(sid, {sessionUpdate:'tool_call_update',toolCallId:'t1',_meta:{claudeCode:{toolName:'Bash',toolResponse:{backgroundTaskId:'b1'}}}});
+    if (m.params.prompt[0].text === 'bg') update(sid, {sessionUpdate:'tool_call_update',toolCallId:'t1',_meta:{claudeCode:JSON.parse(process.env.FAKE_TOOL || '{"toolName":"Bash","toolResponse":{"backgroundTaskId":"b1"}}')}});
     update(sid, {sessionUpdate:'pids',pids:Object.fromEntries([...open].map(([id, child]) => [id, child.pid]))});
     update(sid, {sessionUpdate:'usage_update',used:1,size:2,cost:{amount:0.5,currency:'USD'}});
     out({id:m.id,result:m.params.prompt[0].text === 'fail' ? undefined : {stopReason:'end_turn'},error:m.params.prompt[0].text === 'fail' ? {message:'boom'} : undefined});
@@ -93,8 +94,15 @@ it("keeps a resumable session open and closes it when a new session replaces it"
   expect(await turn({ threadId: "s1" })).toMatchObject({ status: "completed", threadId: "s1" });
 });
 
-it("keeps a finished session with background work until it goes quiet", async () => {
-  await turn({ oneShot: true, prompt: "bg", retiredSessionIdleMs: 1_000 });
+it.each([
+  { toolName: "Bash", toolResponse: { backgroundTaskId: "b1" } },
+  { toolName: "Agent", toolResponse: { status: "async_launched", isAsync: true, agentId: "a1" } },
+  { toolName: "Agent", toolResponse: { status: "async_launched", agentId: "a1" } },
+  { toolName: "Workflow", toolResponse: { status: "async_launched", taskId: "w1", taskType: "local_workflow", runId: "wf_1" } },
+  { toolName: "Monitor", toolResponse: { taskId: "m1", timeoutMs: 0, persistent: true } }
+])("keeps a finished session with background work until it goes quiet: $toolName $toolResponse", async (tool) => {
+  const env = { ...process.env, FAKE_TOOL: JSON.stringify(tool) };
+  await turn({ oneShot: true, prompt: "bg", retiredSessionIdleMs: 1_000, env });
   await pause(300);
   expect(alive(pids.s1)).toBe(true);
   await vi.waitFor(() => expect(alive(pids.s1)).toBe(false), 5_000);
