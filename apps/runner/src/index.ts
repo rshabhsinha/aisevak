@@ -1996,6 +1996,8 @@ export async function processOneDispatcherRun(
       modelOptions: job.model_options,
       prompt: dispatcherPrompt,
       threadId: job.codex_thread_id,
+      // Every heartbeat starts a fresh conversation (enqueueDispatcherHeartbeat).
+      oneShot: job.scope === "heartbeat",
       env: {
         ...codexProcessEnv(),
         CODEX_HOME: job.codex_home,

@@ -76,6 +76,27 @@ describe("dispatcher message delivery", () => {
     expect(queries.some((query) => query.sql.includes("INSERT INTO dispatcher_runs"))).toBe(false);
   });
 
+  it.each([
+    { scope: "heartbeat", oneShot: true },
+    { scope: "coordination", oneShot: false }
+  ])("runs a $scope turn with oneShot $oneShot", async ({ scope, oneShot }) => {
+    const { pool } = dispatcherPool(join(runtimeRoot, "codex-home"), "queued", {
+      scope,
+      ...(scope === "heartbeat"
+        ? { agent_thread_id: null, message_delivery_id: null, coordination_thread_id: null, codex_thread_id: null }
+        : {})
+    });
+    const seen: Array<boolean | undefined> = [];
+    await processOneDispatcherRun(pool, async (options) => {
+      seen.push(options.oneShot);
+      return {
+        status: "completed", threadId: "provider-thread", turnId: null, rawStdout: "", rawStderr: "",
+        exitCode: 0, error: null, promptMayHaveBeenPresented: true
+      };
+    });
+    expect(seen).toEqual([oneShot]);
+  });
+
   it("does not pick a queued run after its delivery has failed", async () => {
     let picked = false;
     const query = async (sql: string) => {
@@ -100,7 +121,7 @@ describe("dispatcher message delivery", () => {
   });
 });
 
-function dispatcherPool(codexHome: string, initialStatus = "queued"): {
+function dispatcherPool(codexHome: string, initialStatus = "queued", job: Record<string, unknown> = {}): {
   pool: DbPool;
   queries: Array<{ sql: string; params?: unknown[] }>;
   deliveryStatus: () => string;
@@ -156,7 +177,8 @@ function dispatcherPool(codexHome: string, initialStatus = "queued"): {
             agent_description: "Builds",
             agent_instructions: "",
             ownership_generation: 0,
-            coordination_thread_id: "coordination-thread"
+            coordination_thread_id: "coordination-thread",
+            ...job
           }
         ]
       };

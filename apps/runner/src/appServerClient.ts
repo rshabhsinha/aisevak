@@ -36,6 +36,8 @@ export interface AppServerTurnOptions {
   modelOptions?: Array<{ id: string; value: string | number | boolean }>;
   prompt: string;
   threadId?: string | null;
+  /** ACP only. No later turn resumes this session, so it is closed when the turn ends. */
+  oneShot?: boolean;
   env: NodeJS.ProcessEnv;
   secrets: Array<string | null | undefined>;
   onLine: (line: string, seq: number) => Promise<void>;
