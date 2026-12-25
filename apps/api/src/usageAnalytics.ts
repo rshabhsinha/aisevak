@@ -419,6 +419,7 @@ const BUNDLED_PRICES: Record<string, ModelPricing> = {
   "claude-opus-5-6": { input: 4, cachedInput: 0.2, cacheWrite: 5, output: 20 },
   "claude-opus-5-5": { input: 4, cachedInput: 0.2, cacheWrite: 5, output: 20 },
   "claude-opus-5": { input: 5, cachedInput: 0.5, cacheWrite: 6.25, output: 25 },
+  "claude-sonnet-5-6": { input: 2, cachedInput: 0.1, cacheWrite: 2.5, output: 10 },
   "claude-sonnet-5-5": { input: 2, cachedInput: 0.1, cacheWrite: 2.5, output: 10 },
   "claude-sonnet-5": { input: 2, cachedInput: 0.2, cacheWrite: 2.5, output: 10 },
   "claude-haiku-5-5": { input: 0.1, cachedInput: 0.01, cacheWrite: 0.125, output: 0.5 }
