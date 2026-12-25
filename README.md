@@ -148,6 +148,10 @@ Defaults below are the values the code uses when a variable is unset.
 | `AISEVAK_RUNNER_ID` | the hostname | Identifies a runner process. It is used for turn leases and restart recovery. Give each runner process on the same host its own value |
 | `AISEVAK_COORDINATION_LEGACY` | unset | Set to `1` to restore the earlier coordination behaviour for one release. A restart then fails interrupted deliveries and blocks their assignments, and runners don't sweep each other's expired leases |
 
+**Memory guard**
+
+When the runner's systemd service has a memory limit (`MemoryMax`), the runner watches it. If programs' own memory reaches 80% of the limit, it stops the largest process over 512 MB and logs its name, so one runaway tool fails instead of stalling every turn. Without a limit the guard is off.
+
 **Harness sign-in**
 
 - **Codex**: device-code sign-in from the browser, with an OpenAI API key as a fallback.
