@@ -13,8 +13,8 @@ export const MEMORY_GUARD_INTERVAL_MS = 250;
 export const MEMORY_GUARD_RATIO = 0.8;
 // Smaller processes are not the cause, and most of them are harnesses.
 export const MEMORY_GUARD_MIN_VICTIM_BYTES = 512 * 1024 * 1024;
-// A killed process can take seconds to release its memory. Checking again too
-// soon would blame the next largest process, which did nothing wrong.
+// Longest wait for a killed process to release its memory. Checking before then
+// would blame the next largest process, which may have done nothing wrong.
 export const MEMORY_GUARD_SETTLE_MS = 5_000;
 const REPORT_INTERVAL_MS = 60_000;
 
@@ -43,7 +43,7 @@ function readOptional(path: string): string | null {
   }
 }
 
-function statusKb(status: string, field: string): number {
+function statusNumber(status: string, field: string): number {
   return Number(new RegExp(`^${field}:\\s+(\\d+)`, "m").exec(status)?.[1] ?? 0);
 }
 
@@ -54,6 +54,14 @@ export function limitedCgroupDir(procRoot = "/proc", cgroupRoot = "/sys/fs/cgrou
   const dir = join(cgroupRoot, path);
   const limit = Number(readOptional(join(dir, "memory.max"))?.trim());
   return Number.isFinite(limit) && limit > 0 ? dir : null;
+}
+
+// Whether a killed process has given its memory back. cgroup.procs can't tell:
+// the kernel drops a dying process from it before freeing the memory. A zombie
+// with no other threads left has freed it.
+export function hasReleasedMemory(pid: number, procRoot = "/proc"): boolean {
+  const status = readOptional(join(procRoot, String(pid), "status"));
+  return !status || (/^State:\s+[ZX]/m.test(status) && statusNumber(status, "Threads") <= 1);
 }
 
 // Returns null while memory is fine. Over the threshold, kills the largest
@@ -72,7 +80,7 @@ export function checkMemory(options: MemoryGuardOptions): MemoryGuardResult | nu
     if (protectedPids.includes(pid)) continue;
     const status = readOptional(join(procRoot, String(pid), "status"));
     if (!status) continue;
-    const bytes = statusKb(status, "RssAnon") * 1024;
+    const bytes = statusNumber(status, "RssAnon") * 1024;
     if (bytes < MEMORY_GUARD_MIN_VICTIM_BYTES || (victim && bytes <= victim.bytes)) continue;
     victim = { pid, name: /^Name:\s+(.+)$/m.exec(status)?.[1] ?? "unknown", bytes };
   }
@@ -91,7 +99,8 @@ const mb = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
 export function startMemoryGuard(
   intervalMs = MEMORY_GUARD_INTERVAL_MS,
   findCgroupDir: () => string | null = limitedCgroupDir,
-  check: (options: MemoryGuardOptions) => MemoryGuardResult | null = checkMemory
+  check: (options: MemoryGuardOptions) => MemoryGuardResult | null = checkMemory,
+  released: (pid: number) => boolean = hasReleasedMemory
 ): () => void {
   if (process.platform !== "linux") return () => {};
   const cgroupDir = findCgroupDir();
@@ -100,16 +109,17 @@ export function startMemoryGuard(
     return () => {};
   }
   let nextReportAt = 0;
-  let nextCheckAt = 0;
+  let stopped: { pid: number; waitUntil: number } | null = null;
   const timer = setInterval(() => {
-    if (Date.now() < nextCheckAt) return;
     try {
+      if (stopped && Date.now() < stopped.waitUntil && !released(stopped.pid)) return;
+      stopped = null;
       const result = check({ cgroupDir });
       if (!result) return;
       const usage = `${mb(result.usedBytes)} of ${mb(result.limitBytes)} in use`;
       // The name only: a command line can hold secrets.
       if (result.victim) {
-        nextCheckAt = Date.now() + MEMORY_GUARD_SETTLE_MS;
+        stopped = { pid: result.victim.pid, waitUntil: Date.now() + MEMORY_GUARD_SETTLE_MS };
         console.error(`Memory guard stopped ${result.victim.name} (pid ${result.victim.pid}, ${mb(result.victim.bytes)}): ${usage}`);
       } else if (Date.now() >= nextReportAt) {
         nextReportAt = Date.now() + REPORT_INTERVAL_MS;

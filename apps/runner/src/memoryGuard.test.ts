@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { checkMemory, limitedCgroupDir, MEMORY_GUARD_SETTLE_MS, startMemoryGuard } from "./memoryGuard.js";
+import { checkMemory, hasReleasedMemory, limitedCgroupDir, MEMORY_GUARD_SETTLE_MS, startMemoryGuard } from "./memoryGuard.js";
 
 const MB = 1024 * 1024;
 let root: string;
@@ -100,24 +100,55 @@ describe("limitedCgroupDir", () => {
   });
 });
 
+describe("hasReleasedMemory", () => {
+  it("is true only once the process is gone or is a zombie with no other threads", async () => {
+    const status = (state: string, threads: number) => writeFile(join(root, "3/status"), `Name:\tpython3\nState:\t${state}\nThreads:\t${threads}\n`);
+    expect(hasReleasedMemory(3, root)).toBe(true);
+    await mkdir(join(root, "3"));
+    await status("R (running)", 1);
+    expect(hasReleasedMemory(3, root)).toBe(false);
+    await status("Z (zombie)", 4);
+    expect(hasReleasedMemory(3, root)).toBe(false);
+    await status("Z (zombie)", 1);
+    expect(hasReleasedMemory(3, root)).toBe(true);
+  });
+});
+
 describe.runIf(process.platform === "linux")("startMemoryGuard", () => {
-  it("waits for a stopped process to release its memory before checking again", async () => {
+  const start = (released: () => boolean) => {
+    const check = vi.fn(() => ({ usedBytes: 900 * MB, limitBytes: 1000 * MB, victim: { pid: 3, name: "python3", bytes: 600 * MB } }));
+    return { check, stop: startMemoryGuard(250, () => root, check, released) };
+  };
+  let log: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
     vi.useFakeTimers();
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const check = vi.fn(() => ({ usedBytes: 900 * MB, limitBytes: 1000 * MB, victim: { pid: 3, name: "python3", bytes: 600 * MB } }));
-      const stop = startMemoryGuard(1_000, () => root, check);
-      await vi.advanceTimersByTimeAsync(1_000 + MEMORY_GUARD_SETTLE_MS - 1);
-      expect(check).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(1_001);
-      expect(check).toHaveBeenCalledTimes(2);
-      stop();
-      await vi.advanceTimersByTimeAsync(20_000);
-      expect(check).toHaveBeenCalledTimes(2);
-      expect(log.mock.calls[0]?.[0]).toBe("Memory guard stopped python3 (pid 3, 600 MB): 900 MB of 1000 MB in use");
-    } finally {
-      log.mockRestore();
-      vi.useRealTimers();
-    }
+    log = vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    log.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("checks again as soon as the stopped process has released its memory", () => {
+    let released = false;
+    const { check, stop } = start(() => released);
+    vi.advanceTimersByTime(1_000);
+    expect(check).toHaveBeenCalledTimes(1);
+    released = true;
+    vi.advanceTimersByTime(250);
+    expect(check).toHaveBeenCalledTimes(2);
+    stop();
+    vi.advanceTimersByTime(20_000);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(log.mock.calls[0]?.[0]).toBe("Memory guard stopped python3 (pid 3, 600 MB): 900 MB of 1000 MB in use");
+  });
+
+  it("stops waiting after the limit if the memory is never released", () => {
+    const { check, stop } = start(() => false);
+    vi.advanceTimersByTime(250 + MEMORY_GUARD_SETTLE_MS - 1);
+    expect(check).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(check).toHaveBeenCalledTimes(2);
+    stop();
   });
 });
