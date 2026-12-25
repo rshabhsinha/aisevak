@@ -87,6 +87,7 @@ import {
   withInterruptedPreamble,
   type RecoveryScope
 } from "./runLeases.js";
+import { startMemoryGuard } from "./memoryGuard.js";
 
 const env = {
   managedRoot: resolve(process.env.MANAGED_ROOT ?? "/srv/aisevak"),
@@ -225,6 +226,7 @@ async function main(): Promise<void> {
   await recoverInterruptedWorkerRuns(pool, bootScope);
   await recoverStaleAgentThreadRuns(pool);
   const stopHeartbeat = startRunLeaseHeartbeat(pool, bootScope.runnerId);
+  const stopMemoryGuard = startMemoryGuard();
   const sweepScope: RecoveryScope = { runnerId: bootScope.runnerId, boot: false };
 
   const beginShutdown = () => {
@@ -283,6 +285,7 @@ async function main(): Promise<void> {
   }
   await waitForRunJobs(activeRunJobs);
   stopHeartbeat();
+  stopMemoryGuard();
   if (cleanupJob) await cleanupJob;
   if (retentionJob) await retentionJob;
   await closeAllCodexAppServers();
