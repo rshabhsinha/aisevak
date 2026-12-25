@@ -226,7 +226,7 @@ async function main(): Promise<void> {
   await recoverInterruptedWorkerRuns(pool, bootScope);
   await recoverStaleAgentThreadRuns(pool);
   const stopHeartbeat = startRunLeaseHeartbeat(pool, bootScope.runnerId);
-  const stopMemoryGuard = await startMemoryGuard();
+  const stopMemoryGuard = startMemoryGuard();
   const sweepScope: RecoveryScope = { runnerId: bootScope.runnerId, boot: false };
 
   const beginShutdown = () => {
