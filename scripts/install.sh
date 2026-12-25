@@ -233,7 +233,7 @@ prune_database_backups() {
   # Timestamped names sort chronologically; newest last.
   while IFS= read -r backup; do
     backups+=("${backup}")
-  done < <(find "${BACKUP_DIR}" -maxdepth 1 -type f -name 'postgres-*.sql.gz' | sort)
+  done < <(find "${BACKUP_DIR}" -maxdepth 1 -type f \( -name 'postgres-*.sql.zst' -o -name 'postgres-*.sql.gz' \) | sort)
 
   local excess=$(( ${#backups[@]} - keep ))
   local i
@@ -280,18 +280,16 @@ backup_database() {
     return
   fi
 
-  if ! command_exists gzip; then
-    echo "Error: gzip is required to create compressed database backups." >&2
-    return 1
-  fi
-
-  DATABASE_BACKUP_FILE="${BACKUP_DIR}/postgres-${TIMESTAMP}.sql.gz"
+  DATABASE_BACKUP_FILE="${BACKUP_DIR}/postgres-${TIMESTAMP}.sql.zst"
   log "Backing up Postgres to ${DATABASE_BACKUP_FILE}"
-  if compose_current exec -T postgres pg_dump -U aisevak -d aisevak | gzip > "${DATABASE_BACKUP_FILE}"; then
-    chmod 0600 "${DATABASE_BACKUP_FILE}"
+  # Compress inside the container: relaying the uncompressed dump through Docker
+  # costs more CPU than the dump itself. Restore with: zstd -dc FILE | psql.
+  if compose_current exec -T postgres pg_dump -U aisevak -d aisevak -Z zstd:1 > "${DATABASE_BACKUP_FILE}.partial"; then
+    chmod 0600 "${DATABASE_BACKUP_FILE}.partial"
+    mv "${DATABASE_BACKUP_FILE}.partial" "${DATABASE_BACKUP_FILE}"
     prune_database_backups
   else
-    rm -f "${DATABASE_BACKUP_FILE}"
+    rm -f "${DATABASE_BACKUP_FILE}.partial"
     DATABASE_BACKUP_FILE=""
     if [[ "${required}" == "1" ]]; then
       echo "Error: Database backup failed." >&2
@@ -576,18 +574,18 @@ migrate_postgres_volume_layout() {
   log "Postgres volume migration completed successfully"
 }
 
+release_changes_postgres_mount() {
+  [[ -f "${CURRENT_DIR}/docker-compose.yml" ]] \
+    && grep -Eq 'postgres-data:/var/lib/postgresql/data([[:space:]]|$)' "${CURRENT_DIR}/docker-compose.yml" \
+    && grep -Eq 'postgres-data:/var/lib/postgresql([[:space:]]|$)' "${RELEASE_DIR}/docker-compose.yml"
+}
+
 migrate_postgres_volume_if_needed() {
   local postgres_container
   local legacy_volume
   local parent_volume
 
-  if [[ ! -f "${CURRENT_DIR}/docker-compose.yml" ]]; then
-    return
-  fi
-  if ! grep -Eq 'postgres-data:/var/lib/postgresql/data([[:space:]]|$)' "${CURRENT_DIR}/docker-compose.yml"; then
-    return
-  fi
-  if ! grep -Eq 'postgres-data:/var/lib/postgresql([[:space:]]|$)' "${RELEASE_DIR}/docker-compose.yml"; then
+  if ! release_changes_postgres_mount; then
     return
   fi
 
@@ -663,15 +661,35 @@ set_env_value AISEVAK_RUNNER_GID "$(id -g "${RUNNER_USER}")"
 
 ln -sf "${ENV_FILE}" "${RELEASE_DIR}/.env"
 
+# pg_dump reads one consistent snapshot, so it runs beside the builds; the
+# release is activated only after it succeeds. A Postgres mount migration takes
+# its own backup once the writers are stopped.
+BACKUP_PID=""
+if ! release_changes_postgres_mount; then
+  backup_database &
+  BACKUP_PID=$!
+  # A failed build must not leave the dump running behind a retry.
+  trap wait EXIT
+fi
+
 log "Installing workspace dependencies"
 cd "${RELEASE_DIR}"
 pnpm install --frozen-lockfile=false
 
-log "Building release"
-pnpm build
+# The host runs only the runner; the API and web apps are built in their images.
+# Building those before activation keeps a failed build from replacing the
+# running release.
+log "Building host runner"
+pnpm --filter @aisevak/runner build
+
+log "Building Docker images"
+compose_release build api web
 
 migrate_postgres_volume_if_needed
-if [[ -z "${DATABASE_BACKUP_FILE}" ]]; then
+if [[ -n "${BACKUP_PID}" ]]; then
+  log "Waiting for the database backup"
+  wait "${BACKUP_PID}" || fail "Database backup failed."
+elif [[ -z "${DATABASE_BACKUP_FILE}" ]]; then
   if ! backup_database; then
     fail "Database backup failed."
   fi
@@ -688,7 +706,7 @@ mv -Tf "${CURRENT_DIR}.next" "${CURRENT_DIR}"
 
 log "Starting Docker services"
 cd "${CURRENT_DIR}"
-docker compose -p "${COMPOSE_PROJECT_NAME}" --env-file "${ENV_FILE}" up -d --build postgres api web
+docker compose -p "${COMPOSE_PROJECT_NAME}" --env-file "${ENV_FILE}" up -d postgres api web
 
 log "Installing host runner service"
 cp "${CURRENT_DIR}/apps/runner/aisevak-runner.service" /etc/systemd/system/aisevak-runner.service
