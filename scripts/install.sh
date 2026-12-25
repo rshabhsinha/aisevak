@@ -284,11 +284,12 @@ backup_database() {
   log "Backing up Postgres to ${DATABASE_BACKUP_FILE}"
   # Compress inside the container: relaying the uncompressed dump through Docker
   # costs more CPU than the dump itself. Restore with: zstd -dc FILE | psql.
-  if compose_current exec -T postgres pg_dump -U aisevak -d aisevak -Z zstd:1 > "${DATABASE_BACKUP_FILE}"; then
-    chmod 0600 "${DATABASE_BACKUP_FILE}"
+  if compose_current exec -T postgres pg_dump -U aisevak -d aisevak -Z zstd:1 > "${DATABASE_BACKUP_FILE}.partial"; then
+    chmod 0600 "${DATABASE_BACKUP_FILE}.partial"
+    mv "${DATABASE_BACKUP_FILE}.partial" "${DATABASE_BACKUP_FILE}"
     prune_database_backups
   else
-    rm -f "${DATABASE_BACKUP_FILE}"
+    rm -f "${DATABASE_BACKUP_FILE}.partial"
     DATABASE_BACKUP_FILE=""
     if [[ "${required}" == "1" ]]; then
       echo "Error: Database backup failed." >&2
@@ -667,6 +668,8 @@ BACKUP_PID=""
 if ! release_changes_postgres_mount; then
   backup_database &
   BACKUP_PID=$!
+  # A failed build must not leave the dump running behind a retry.
+  trap wait EXIT
 fi
 
 log "Installing workspace dependencies"
