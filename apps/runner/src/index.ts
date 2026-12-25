@@ -202,7 +202,9 @@ interface DispatcherJob {
 }
 
 async function main(): Promise<void> {
-  const pool = createPool(env.databaseUrl);
+  // A failed query ends the agent turn that made it, so the runner waits out a
+  // busy host. The API keeps the short default: its callers can retry.
+  const pool = createPool(env.databaseUrl, { connectionTimeoutMillis: 60_000 });
   await runMigrations(pool);
   await mkdir(env.managedRoot, { recursive: true });
   await mkdir(sharedNpmCacheDir(), { recursive: true });
