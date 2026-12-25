@@ -14,8 +14,8 @@ export const DEFAULT_CLAUDE_MODEL = "claude-opus-5-6";
 // Claude Code is driven over ACP by `claude-agent-acp`. It reports its own
 // model and effort options per session; this catalog is what the control room
 // offers, and the adapter resolves these full model IDs onto its options.
-// Effort defaults follow each model's API default (Opus 5.6, Opus 5.5 and
-// Haiku 5.5 default to medium; Fable 5.1 and Sonnet 5.5 to high).
+// Effort defaults follow each model's API default (Opus 5.6, Opus 5.5,
+// Sonnet 5.6 and Haiku 5.5 default to medium; Fable 5.1 and Sonnet 5.5 to high).
 export const CLAUDE_HARNESS_MODELS: CodexHarnessModel[] = [
   {
     id: "claude-opus-5-6",
@@ -37,9 +37,15 @@ export const CLAUDE_HARNESS_MODELS: CodexHarnessModel[] = [
     options: reasoningEffortOptions("high", "max")
   },
   {
+    id: "claude-sonnet-5-6",
+    label: "Claude Sonnet 5.6",
+    description: "Fast, capable model for everyday coding.",
+    options: reasoningEffortOptions("medium", "max")
+  },
+  {
     id: "claude-sonnet-5-5",
     label: "Claude Sonnet 5.5",
-    description: "Fast, capable model for everyday coding.",
+    description: "The previous Sonnet model.",
     options: reasoningEffortOptions("high", "max")
   },
   {

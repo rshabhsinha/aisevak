@@ -95,6 +95,7 @@ describe("Claude Code harness helpers", () => {
     expect(defaultModelForDriver("claude", "claude-sonnet-5-5")).toBe("claude-sonnet-5-5");
     expect(defaultModelForDriver("codex", "gpt-5.6-luna")).toBe("gpt-5.6-luna");
     expect(defaultHarnessModelOptions("claude-opus-5-6")).toEqual([{ id: "reasoningEffort", value: "medium" }]);
+    expect(defaultHarnessModelOptions("claude-sonnet-5-6")).toEqual([{ id: "reasoningEffort", value: "medium" }]);
     expect(defaultHarnessModelOptions("claude-sonnet-5-5")).toEqual([{ id: "reasoningEffort", value: "high" }]);
     expect(defaultHarnessModelOptions("gpt-5.6-luna")).toEqual([{ id: "reasoningEffort", value: "max" }]);
   });
