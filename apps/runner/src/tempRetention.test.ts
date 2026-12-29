@@ -110,6 +110,7 @@ describe("temp directory retention", () => {
     ["a relative path in an option", "relative", "--config=temp/relative/run"],
     ["a relative path in shell text", "venv", "read signal; cat temp/venv/lib/data.txt"],
     ["a quoted relative path in shell text", "my venv", "read signal; cat 'temp/my venv/data.txt'"],
+    ["a relative path in escaped quotes", "my venv", '{"cmd":"cat \\"temp/my venv/data.txt\\""}'],
     ["an escaped relative path in shell text", "my venv", "read signal; cat temp/my\\ venv/data.txt|wc"]
   ])("finds %s on the command line", async (_label, name, argument) => {
     const temp = join(root, "temp");
@@ -178,6 +179,27 @@ describe("temp directory retention", () => {
     const fromTemp = await livePathsUnder(temp, temp, await fakeProc(temp, ["sh", "-c", "read signal; cat inside/lib/x"]));
     expect(has(fromTemp, "inside")).toBe(true);
   });
+
+  it.each([
+    ["escaped quotes", '\\"a b\\", '],
+    ["unclosed quotes", `"it's `],
+    ["backslashes", "\\\\\\"],
+    ["slashes and dots", "/./."],
+    ["temp paths", "TEMP/some name "]
+  ])("reads a long command line full of %s without blocking", async (_label, piece) => {
+    const temp = join(root, "temp");
+    await mkdir(join(temp, "used"), { recursive: true });
+    const text = piece.replace("TEMP", temp).repeat(Math.ceil(500_000 / piece.length));
+    const proc = await fakeProc(root, ["node", text, `${temp}/used/x`]);
+    let last = performance.now();
+    let blocked = 0;
+    const timer = setInterval(() => { blocked = Math.max(blocked, performance.now() - last); last = performance.now(); }, 10);
+    const live = await livePathsUnder(temp, temp, proc);
+    blocked = Math.max(blocked, performance.now() - last);
+    clearInterval(timer);
+    expect(live).toContain(join(temp, "used"));
+    expect(blocked).toBeLessThan(5_000);
+  }, 60_000);
 
   it("finds a loaded library with no open file", async () => {
     const proc = await fakeProc("/", ["python3"],

@@ -76,13 +76,27 @@ export async function livePathsUnder(root: string, alias = root, processRoot = "
   const uid = process.getuid?.();
   const paths = new Set<string>();
   const add = (path: string) => { if (isAbsolute(path) && pathContains(root, path)) paths.add(resolve(path)); };
-  const names = (await readdir(root)).map((name) => ({ name, text: plainText(name) }));
+  const names = new Map<string, string[]>();
+  let longest = 0;
+  for (const name of await readdir(root)) {
+    const text = plainText(name);
+    names.set(text, [...(names.get(text) ?? []), name]);
+    longest = Math.max(longest, text.length);
+  }
   const spellings = [...new Set([root, alias])].map((spelling) => `${plainText(spelling)}/`);
   const addNamedIn = (raw: string) => {
     const text = plainText(raw);
+    const following = new Set<string>();
     for (const spelling of spellings) {
       for (let at = text.indexOf(spelling); at !== -1; at = text.indexOf(spelling, at + 1)) {
-        for (const entry of names) if (text.startsWith(entry.text, at + spelling.length)) add(join(root, entry.name));
+        const start = at + spelling.length;
+        following.add(text.slice(start, start + longest).split("/", 1)[0]!);
+      }
+    }
+    // Any beginning of what follows may be the entry's name.
+    for (const rest of following) {
+      for (let end = 0; end <= rest.length; end += 1) {
+        for (const name of names.get(rest.slice(0, end)) ?? []) add(join(root, name));
       }
     }
   };
@@ -95,6 +109,16 @@ export async function livePathsUnder(root: string, alias = root, processRoot = "
     // A virtualenv's python is itself a link out of it, so the path as given
     // and its resolved folder count too.
     for (const target of [path, dirname(path)]) add(await realpath(target).catch(() => ""));
+  };
+  // Most words are not paths: one without a slash is only looked up if the
+  // working directory has an entry of that name.
+  const listings = new Map<string, Set<string> | null>();
+  const addWord = async (cwd: string, word: string) => {
+    if (!word.includes("/")) {
+      if (!listings.has(cwd)) listings.set(cwd, await readdir(cwd).then((found) => new Set(found), () => null));
+      if (listings.get(cwd)?.has(word) === false && word !== "..") return;
+    }
+    await addResolved(resolve(cwd, word));
   };
   for (const entry of await readdir(processRoot)) {
     if (!/^\d+$/.test(entry)) continue;
@@ -109,7 +133,7 @@ export async function livePathsUnder(root: string, alias = root, processRoot = "
       for (const text of [...commandLine.split("\0"), ...environment.split("\0")]) {
         addNamedIn(text);
         // Relative paths, and paths through some other link.
-        for (const value of pathCandidates(text)) await addResolved(resolve(cwd, value));
+        for (const value of pathCandidates(text)) await addWord(cwd, value);
       }
       for (const line of (await readFile(join(proc, "maps"), "utf8")).split("\n")) {
         const start = line.indexOf("/");
@@ -127,11 +151,17 @@ export async function livePathsUnder(root: string, alias = root, processRoot = "
   return [...paths];
 }
 
-/** Every part of an argument or variable that could be a path: the whole, an option's value, list items, words and quoted text. */
+/**
+ * Every part of an argument or variable that could be a path: the whole, an
+ * option's value, list items, words and quoted text. An argument can be very
+ * long, so the patterns must stay linear: an escaped character is one unit.
+ */
 function pathCandidates(text: string): Set<string> {
   const parts = [text, text.slice(text.indexOf("=") + 1)];
-  for (const [, single, double] of text.matchAll(/'([^']*)'|"((?:\\.|[^"\\])*)"/g)) parts.push(single ?? double ?? "");
-  for (const [word] of text.matchAll(/(?:\\.|[^\s'"`:;,=|&<>(){}\\])+/g)) parts.push(word, word.replace(/\\(.)/g, "$1"));
+  for (const [, single, double] of text.matchAll(/\\.|'([^']*)'|"((?:\\.|[^"\\])*)"/gs)) parts.push(single ?? double ?? "");
+  // Quotes that are themselves escaped, as in a command inside JSON.
+  for (const [, , quoted] of text.matchAll(/\\(['"])(.*?)\\\1/gs)) parts.push(quoted!);
+  for (const [word] of text.matchAll(/(?:\\.|[^\s'"`:;,=|&<>(){}\\])+/gs)) parts.push(word, word.replace(/\\(.)/g, "$1"));
   return new Set(parts.filter((part) => part !== "" && part.length < 4096));
 }
 
