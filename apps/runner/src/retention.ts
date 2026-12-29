@@ -458,7 +458,7 @@ export async function removeStaleTemp(
   days: number,
   now: () => number,
   inBudget: () => boolean = () => true,
-  livePaths: (root: string) => Promise<string[]> = livePathsUnder
+  livePaths: (root: string, alias: string) => Promise<string[]> = livePathsUnder
 ): Promise<{ removed: number; complete: boolean }> {
   let removed = 0;
   if (days === 0) return { removed, complete: true };
@@ -466,30 +466,30 @@ export async function removeStaleTemp(
   const cutoff = now() - days * 86_400_000;
   const uid = process.getuid?.();
   const inUse = (path: string, used: string[]) => used.some((each) => pathContains(path, each));
-  let live = await livePaths(root);
+  let live = await livePaths(root, resolve(directory));
+  const isStale = async (path: string): Promise<boolean> => {
+    try {
+      const changed = await changeSince(path, cutoff, uid, now());
+      if (changed !== null) tempCheckedUntil.set(path, changed + days * 86_400_000);
+      return changed === null;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        console.warn(`Retention could not check ${path}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return false;
+    }
+  };
   const names = await readdir(root);
   const present = new Set(names.map((name) => join(root, name)));
   for (const path of tempCheckedUntil.keys()) if (!present.has(path)) tempCheckedUntil.delete(path);
   for (const path of present) {
     if (!inBudget()) return { removed, complete: false };
     if ((tempCheckedUntil.get(path) ?? 0) > now() || inUse(path, live)) continue;
-    let changed: number | null;
-    try {
-      changed = await changeSince(path, cutoff, uid, now());
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        console.warn(`Retention could not check ${path}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      continue;
-    }
-    if (changed !== null) {
-      tempCheckedUntil.set(path, changed + days * 86_400_000);
-      continue;
-    }
-    // Read again right before deleting: walking and earlier deletions can take
-    // minutes. A process that can't be checked ends the sweep.
-    live = await livePaths(root);
-    if (inUse(path, live)) continue;
+    if (!(await isStale(path))) continue;
+    // Check both again right before deleting: walking, earlier deletions and
+    // reading the processes take time. An unreadable process ends the sweep.
+    live = await livePaths(root, resolve(directory));
+    if (inUse(path, live) || !(await isStale(path))) continue;
     try {
       await forceRemove(path);
       removed += 1;

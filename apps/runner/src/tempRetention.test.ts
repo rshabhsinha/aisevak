@@ -73,6 +73,34 @@ describe("temp directory retention", () => {
     expect(await readdir(root)).toEqual(["claimed"]);
   });
 
+  it("keeps an entry that gets new work while processes are being read", async () => {
+    await file("resumed/old.txt", 20);
+    let reads = 0;
+    const writeOnSecondRead = async () => {
+      if (++reads === 2) await file("resumed/new.txt", 0);
+      return [];
+    };
+    expect((await removeStaleTemp(root, 14, clock, () => true, writeOnSecondRead)).removed).toBe(0);
+    expect((await readdir(join(root, "resumed"))).sort()).toEqual(["new.txt", "old.txt"]);
+  });
+
+  it("finds command-line paths with spaces, through a link, relative, or inside shell text", async () => {
+    const proc = join(root, "proc");
+    const temp = join(root, "temp");
+    const alias = join(root, "alias");
+    await file("temp/linked/main.cjs", 1);
+    await file("temp/relative/main.cjs", 1);
+    await symlink(temp, alias);
+    await mkdir(join(proc, "1", "fd"), { recursive: true });
+    await symlink(root, join(proc, "1", "cwd"));
+    await symlink("/usr/bin/node", join(proc, "1", "exe"));
+    await writeFile(join(proc, "1", "maps"), "");
+    await writeFile(join(proc, "1", "cmdline"), ["node", `${temp}/my worker/main.cjs`, `${alias}/linked/main.cjs`,
+      "temp/relative/main.cjs", `cd ${temp}/shell; ls "${alias}/quoted"`, ""].join("\0"));
+    const live = await livePathsUnder(temp, alias, proc);
+    for (const name of ["my worker", "linked", "relative/main.cjs", "shell", "quoted"]) expect(live).toContain(join(temp, name));
+  });
+
   it("removes a link without touching its target", async () => {
     await file("target/keep.txt", 2);
     await mkdir(join(root, "links"));
@@ -108,7 +136,7 @@ describe("temp directory retention", () => {
     await symlink("/usr/bin/python3", join(proc, "1", "exe"));
     await writeFile(join(proc, "1", "cmdline"), "python3\0");
     await writeFile(join(proc, "1", "maps"), `7f00-7f01 r-xp 00000000 103:01 42    ${root}/venv/lib/my lib.so\n7f02-7f03 rw-p 00000000 00:00 0 [heap]\n`);
-    expect(await livePathsUnder(root, proc)).toEqual([join(root, "venv/lib/my lib.so")]);
+    expect(await livePathsUnder(root, root, proc)).toEqual([join(root, "venv/lib/my lib.so")]);
   });
 
   it.runIf(process.platform === "linux")("finds a process's directory and the paths on its command line", async () => {
@@ -119,7 +147,7 @@ describe("temp directory retention", () => {
       await once(child.stdout!, "data");
       const live = await livePathsUnder(root);
       expect(live).toContain(join(root, "cwd"));
-      expect(live).toContain(join(root, "tool", "config.json"));
+      expect(live).toContain(join(root, "tool"));
     } finally { child.kill("SIGKILL"); }
   }, 30_000);
 });

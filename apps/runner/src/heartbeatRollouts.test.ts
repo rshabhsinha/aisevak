@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -50,6 +50,18 @@ describe("heartbeat rollout retention", () => {
     expect(await pruneHeartbeatRollouts(home, now)).toBe(1);
     expect((await readdir(project)).sort()).toEqual([recent, `${recent}.jsonl`, "memory", "notes.jsonl"].sort());
     expect(await readdir(join(project, "memory"))).toEqual(["MEMORY.md"]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("prunes the other projects when one can't be read", async () => {
+    home = await mkdtemp(join(tmpdir(), "heartbeat-rollouts-"));
+    const now = Date.now();
+    const projects = join(home, ".claude", "projects");
+    const name = "11111111-1111-4111-8111-111111111111.jsonl";
+    for (const project of ["a", "b", "c"]) await file(join(projects, project, name), 10 * DAY, now);
+    await chmod(join(projects, "b"), 0o000);
+    try { expect(await pruneHeartbeatRollouts(home, now)).toBe(2); }
+    finally { await chmod(join(projects, "b"), 0o700); }
+    expect(await readdir(join(projects, "b"))).toEqual([name]);
   });
 
   it("does nothing when the home has no sessions yet", async () => {

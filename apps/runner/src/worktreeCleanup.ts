@@ -66,9 +66,11 @@ async function processIsGone(proc: string, error: unknown): Promise<boolean> {
 /**
  * Paths under `root` this service user's processes use: working directory,
  * program, open files, loaded libraries, and paths named on the command line (a
- * script or library may have no open file). Throws when a process can't be read.
+ * script or library may have no open file). Text in a command line can be cut in
+ * several places, so it may add paths nobody uses, never miss one. `alias` is
+ * another spelling of `root`. Throws when a process can't be read.
  */
-export async function livePathsUnder(root: string, processRoot = "/proc"): Promise<string[]> {
+export async function livePathsUnder(root: string, alias = root, processRoot = "/proc"): Promise<string[]> {
   const uid = process.getuid?.();
   const paths = new Set<string>();
   const add = (path: string) => { if (isAbsolute(path) && pathContains(root, path)) paths.add(resolve(path)); };
@@ -77,12 +79,20 @@ export async function livePathsUnder(root: string, processRoot = "/proc"): Promi
     const proc = join(processRoot, entry);
     try {
       if ((await stat(proc)).uid !== uid) continue;
-      add(await readlink(join(proc, "cwd")));
+      const cwd = await readlink(join(proc, "cwd"));
+      add(cwd);
       add(await readlink(join(proc, "exe")));
       for (const argument of (await readFile(join(proc, "cmdline"), "utf8")).split("\0")) {
-        for (const start of argument.matchAll(/\//g)) {
-          if (argument.startsWith(`${root}/`, start.index)) add(argument.slice(start.index).split(/[\s'":;,=]/)[0]!);
+        for (const spelling of new Set([root, alias])) {
+          for (const rest of argument.split(`${spelling}/`).slice(1)) {
+            // The entry's name may itself hold a space or quote: add every reading.
+            const name = rest.split("/")[0]!;
+            add(join(root, name));
+            for (const end of name.matchAll(/[\s'":;,=)]/g)) add(join(root, name.slice(0, end.index)));
+          }
         }
+        // A relative path, or one through some other link.
+        if (argument && argument.length < 4096) add(await realpath(resolve(cwd, argument)).catch(() => ""));
       }
       for (const line of (await readFile(join(proc, "maps"), "utf8")).split("\n")) {
         const start = line.indexOf("/");

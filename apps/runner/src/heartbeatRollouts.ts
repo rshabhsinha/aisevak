@@ -25,14 +25,19 @@ async function pruneClaudeTranscripts(projectsDir: string, cutoffMs: number): Pr
   for (const project of await entriesOf(projectsDir)) {
     if (!project.isDirectory()) continue;
     const dir = join(projectsDir, project.name);
-    for (const entry of await entriesOf(dir)) {
-      const session = CLAUDE_TRANSCRIPT.exec(entry.name)?.[1];
-      if (!session || !entry.isFile() || (await stat(join(dir, entry.name))).mtimeMs >= cutoffMs) continue;
-      // The session's subagent transcripts and tool output sit beside it. They
-      // go first, so a failure leaves the transcript for the next attempt.
-      await rm(join(dir, session), { recursive: true, force: true });
-      await rm(join(dir, entry.name), { force: true });
-      removed += 1;
+    // One unreadable project must not keep the others' transcripts.
+    try {
+      for (const entry of await entriesOf(dir)) {
+        const session = CLAUDE_TRANSCRIPT.exec(entry.name)?.[1];
+        if (!session || !entry.isFile() || (await stat(join(dir, entry.name))).mtimeMs >= cutoffMs) continue;
+        // The session's subagent transcripts and tool output sit beside it. They
+        // go first, so a failure leaves the transcript for the next attempt.
+        await rm(join(dir, session), { recursive: true, force: true });
+        await rm(join(dir, entry.name), { force: true });
+        removed += 1;
+      }
+    } catch (error) {
+      console.warn(`Could not prune heartbeat transcripts in ${dir}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   return removed;
