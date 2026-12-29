@@ -34,6 +34,24 @@ describe("heartbeat rollout retention", () => {
     expect((await readdir(newDay)).sort()).toEqual(["notes.txt", "rollout-new.jsonl"]);
   });
 
+  it("removes old Claude Code transcripts with their session folders, keeping recent ones and memory", async () => {
+    home = await mkdtemp(join(tmpdir(), "heartbeat-rollouts-"));
+    const now = Date.now();
+    const project = join(home, ".claude", "projects", "-srv-aisevak");
+    const old = "11111111-1111-4111-8111-111111111111";
+    const recent = "22222222-2222-4222-8222-222222222222";
+    await file(join(project, `${old}.jsonl`), 10 * DAY, now);
+    await file(join(project, old, "subagents", "agent-1.jsonl"), 10 * DAY, now);
+    await file(join(project, `${recent}.jsonl`), DAY, now);
+    await file(join(project, recent, "subagents", "agent-1.jsonl"), 10 * DAY, now);
+    await file(join(project, "memory", "MEMORY.md"), 30 * DAY, now);
+    await file(join(project, "notes.jsonl"), 30 * DAY, now);
+
+    expect(await pruneHeartbeatRollouts(home, now)).toBe(1);
+    expect((await readdir(project)).sort()).toEqual([recent, `${recent}.jsonl`, "memory", "notes.jsonl"].sort());
+    expect(await readdir(join(project, "memory"))).toEqual(["MEMORY.md"]);
+  });
+
   it("does nothing when the home has no sessions yet", async () => {
     home = await mkdtemp(join(tmpdir(), "heartbeat-rollouts-"));
     expect(await pruneHeartbeatRollouts(home)).toBe(0);
