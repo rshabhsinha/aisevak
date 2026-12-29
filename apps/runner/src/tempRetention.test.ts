@@ -84,21 +84,56 @@ describe("temp directory retention", () => {
     expect((await readdir(join(root, "resumed"))).sort()).toEqual(["new.txt", "old.txt"]);
   });
 
-  it("finds command-line paths with spaces, through a link, relative, or inside shell text", async () => {
-    const proc = join(root, "proc");
+  /** A /proc with one process, run from `cwd`. */
+  async function fakeProc(cwd: string, args: string[], extra: { maps?: string; environ?: string } = {}): Promise<string> {
+    const proc = await mkdtemp(join(root, "proc-"));
+    await mkdir(join(proc, "1", "fd"), { recursive: true });
+    await symlink(cwd, join(proc, "1", "cwd"));
+    await symlink("/usr/bin/node", join(proc, "1", "exe"));
+    await writeFile(join(proc, "1", "maps"), extra.maps ?? "");
+    await writeFile(join(proc, "1", "environ"), extra.environ ?? "");
+    await writeFile(join(proc, "1", "cmdline"), [...args, ""].join("\0"));
+    return proc;
+  }
+
+  it.each([
+    ["a name with a space", "my worker", "TEMP/my worker/main.cjs"],
+    ["a linked temp directory", "linked", "ALIAS/linked/main.cjs"],
+    ["a redirect", "tool", "TEMP/tool>/dev/null"],
+    ["a pipe", "piped", "TEMP/piped|cat"],
+    ["an escaped space", "spaced dir", "TEMP/spaced\\ dir/run"],
+    ["quotes inside a path", "quoted dir", "cd TEMP/'quoted dir'; ls"],
+    ["doubled slashes in an option", "dir", "--config=TEMP//dir/run"],
+    ["a dot segment", "dotted", "TEMP/./dotted/run"],
+    ["an odd name", "a;b=(c)", "TEMP/a;b=(c)/run"],
+    ["a relative path", "relative", "temp/relative/run"],
+    ["a relative path in an option", "relative", "--config=temp/relative/run"]
+  ])("finds %s on the command line", async (_label, name, argument) => {
     const temp = join(root, "temp");
     const alias = join(root, "alias");
-    await file("temp/linked/main.cjs", 1);
-    await file("temp/relative/main.cjs", 1);
+    await mkdir(join(temp, name), { recursive: true });
+    await mkdir(join(temp, "unrelated"));
     await symlink(temp, alias);
-    await mkdir(join(proc, "1", "fd"), { recursive: true });
-    await symlink(root, join(proc, "1", "cwd"));
-    await symlink("/usr/bin/node", join(proc, "1", "exe"));
-    await writeFile(join(proc, "1", "maps"), "");
-    await writeFile(join(proc, "1", "cmdline"), ["node", `${temp}/my worker/main.cjs`, `${alias}/linked/main.cjs`,
-      "temp/relative/main.cjs", `cd ${temp}/shell; ls "${alias}/quoted"`, ""].join("\0"));
+    const proc = await fakeProc(root, ["sh", argument.replace("TEMP", temp).replace("ALIAS", alias)]);
     const live = await livePathsUnder(temp, alias, proc);
-    for (const name of ["my worker", "linked", "relative/main.cjs", "shell", "quoted"]) expect(live).toContain(join(temp, name));
+    expect(live.some((path) => path === join(temp, name) || path.startsWith(join(temp, name, "/")))).toBe(true);
+    expect(live.some((path) => path.startsWith(join(temp, "unrelated")))).toBe(false);
+  });
+
+  it("finds a virtualenv run by relative path or through a link, and one named in the environment", async () => {
+    const temp = join(root, "temp");
+    for (const name of ["venv", "venv-linked", "venv-env"]) {
+      await mkdir(join(temp, name, "bin"), { recursive: true });
+      await symlink(process.execPath, join(temp, name, "bin", "python"));
+    }
+    await symlink(join(temp, "venv-linked"), join(root, "elsewhere"));
+    const proc = await fakeProc(temp, ["venv/bin/python", join(root, "elsewhere", "bin", "python")],
+      { environ: `HOME=/root\0PYTHONPATH=/usr/lib:${temp}/venv-env/lib\0` });
+    const live = await livePathsUnder(temp, temp, proc);
+    for (const name of ["venv", "venv-linked", "venv-env"]) {
+      expect(live.some((path) => path !== temp && path.startsWith(join(temp, name))), name).toBe(true);
+    }
+    expect(live).toContain(join(temp, "venv", "bin", "python"));
   });
 
   it("removes a link without touching its target", async () => {
@@ -130,17 +165,14 @@ describe("temp directory retention", () => {
   });
 
   it("finds a loaded library with no open file", async () => {
-    const proc = join(root, "proc");
-    await mkdir(join(proc, "1", "fd"), { recursive: true });
-    await symlink("/", join(proc, "1", "cwd"));
-    await symlink("/usr/bin/python3", join(proc, "1", "exe"));
-    await writeFile(join(proc, "1", "cmdline"), "python3\0");
-    await writeFile(join(proc, "1", "maps"), `7f00-7f01 r-xp 00000000 103:01 42    ${root}/venv/lib/my lib.so\n7f02-7f03 rw-p 00000000 00:00 0 [heap]\n`);
+    const proc = await fakeProc("/", ["python3"],
+      { maps: `7f00-7f01 r-xp 00000000 103:01 42    ${root}/venv/lib/my lib.so\n7f02-7f03 rw-p 00000000 00:00 0 [heap]\n` });
     expect(await livePathsUnder(root, root, proc)).toEqual([join(root, "venv/lib/my lib.so")]);
   });
 
   it.runIf(process.platform === "linux")("finds a process's directory and the paths on its command line", async () => {
     await mkdir(join(root, "cwd"));
+    await mkdir(join(root, "tool"));
     const child = spawn(process.execPath, ["-e", "console.log(1); setInterval(() => {}, 1000)", "--", `--config=${root}/tool/config.json`],
       { cwd: join(root, "cwd"), stdio: ["ignore", "pipe", "ignore"] });
     try {

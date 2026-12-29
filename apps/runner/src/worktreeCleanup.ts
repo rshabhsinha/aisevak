@@ -65,15 +65,25 @@ async function processIsGone(proc: string, error: unknown): Promise<boolean> {
 
 /**
  * Paths under `root` this service user's processes use: working directory,
- * program, open files, loaded libraries, and paths named on the command line (a
- * script or library may have no open file). Text in a command line can be cut in
- * several places, so it may add paths nobody uses, never miss one. `alias` is
- * another spelling of `root`. Throws when a process can't be read.
+ * program, open files, loaded libraries, and entries of `root` named on the
+ * command line or in the environment (a script, virtualenv or library may have
+ * no open file). Text is matched loosely, so it may add an entry nobody uses.
+ * `alias` is another spelling of `root`. Throws when a process can't be read.
  */
 export async function livePathsUnder(root: string, alias = root, processRoot = "/proc"): Promise<string[]> {
   const uid = process.getuid?.();
   const paths = new Set<string>();
   const add = (path: string) => { if (isAbsolute(path) && pathContains(root, path)) paths.add(resolve(path)); };
+  const names = (await readdir(root)).map((name) => ({ name, text: plainText(name) }));
+  const spellings = [...new Set([root, alias])].map((spelling) => `${plainText(spelling)}/`);
+  const addNamedIn = (raw: string) => {
+    const text = plainText(raw);
+    for (const spelling of spellings) {
+      for (let at = text.indexOf(spelling); at !== -1; at = text.indexOf(spelling, at + 1)) {
+        for (const entry of names) if (text.startsWith(entry.text, at + spelling.length)) add(join(root, entry.name));
+      }
+    }
+  };
   for (const entry of await readdir(processRoot)) {
     if (!/^\d+$/.test(entry)) continue;
     const proc = join(processRoot, entry);
@@ -82,17 +92,19 @@ export async function livePathsUnder(root: string, alias = root, processRoot = "
       const cwd = await readlink(join(proc, "cwd"));
       add(cwd);
       add(await readlink(join(proc, "exe")));
-      for (const argument of (await readFile(join(proc, "cmdline"), "utf8")).split("\0")) {
-        for (const spelling of new Set([root, alias])) {
-          for (const rest of argument.split(`${spelling}/`).slice(1)) {
-            // The entry's name may itself hold a space or quote: add every reading.
-            const name = rest.split("/")[0]!;
-            add(join(root, name));
-            for (const end of name.matchAll(/[\s'":;,=)]/g)) add(join(root, name.slice(0, end.index)));
-          }
+      const commandLine = await readFile(join(proc, "cmdline"), "utf8");
+      addNamedIn(commandLine);
+      addNamedIn(await readFile(join(proc, "environ"), "utf8"));
+      // Relative paths, and paths through some other link. A virtualenv's
+      // python is itself a link out of it, so the path as given and its
+      // resolved folder count too.
+      for (const argument of commandLine.split("\0")) {
+        for (const value of new Set([argument, argument.slice(argument.indexOf("=") + 1)])) {
+          if (!value || value.length >= 4096) continue;
+          const path = resolve(cwd, value);
+          add(path);
+          for (const target of [path, dirname(path)]) add(await realpath(target).catch(() => ""));
         }
-        // A relative path, or one through some other link.
-        if (argument && argument.length < 4096) add(await realpath(resolve(cwd, argument)).catch(() => ""));
       }
       for (const line of (await readFile(join(proc, "maps"), "utf8")).split("\n")) {
         const start = line.indexOf("/");
@@ -108,6 +120,11 @@ export async function livePathsUnder(root: string, alias = root, processRoot = "
     }
   }
   return [...paths];
+}
+
+/** Without shell quoting and escapes, and with `//` and `/./` as one slash. */
+function plainText(text: string): string {
+  return text.replace(/[\\'"]/g, "").replace(/\/(?:\.?\/)+/g, "/");
 }
 
 export async function removeCleanManagedWorktree(options: {
