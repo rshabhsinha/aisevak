@@ -68,6 +68,8 @@ async function processIsGone(proc: string, error: unknown): Promise<boolean> {
  * program, open files, loaded libraries, and entries of `root` named on the
  * command line or in the environment (a script, virtualenv or library may have
  * no open file). Text is matched loosely, so it may add an entry nobody uses.
+ * Relative paths count from the process's working directory; a path relative
+ * to a directory a shell script will only enter later is not recognised.
  * `alias` is another spelling of `root`. Throws when a process can't be read.
  */
 export async function livePathsUnder(root: string, alias = root, processRoot = "/proc"): Promise<string[]> {
@@ -84,6 +86,16 @@ export async function livePathsUnder(root: string, alias = root, processRoot = "
       }
     }
   };
+  // Processes share most of their environment: resolve each path once.
+  const resolved = new Set<string>();
+  const addResolved = async (path: string) => {
+    if (resolved.has(path)) return;
+    resolved.add(path);
+    add(path);
+    // A virtualenv's python is itself a link out of it, so the path as given
+    // and its resolved folder count too.
+    for (const target of [path, dirname(path)]) add(await realpath(target).catch(() => ""));
+  };
   for (const entry of await readdir(processRoot)) {
     if (!/^\d+$/.test(entry)) continue;
     const proc = join(processRoot, entry);
@@ -93,18 +105,11 @@ export async function livePathsUnder(root: string, alias = root, processRoot = "
       add(cwd);
       add(await readlink(join(proc, "exe")));
       const commandLine = await readFile(join(proc, "cmdline"), "utf8");
-      addNamedIn(commandLine);
-      addNamedIn(await readFile(join(proc, "environ"), "utf8"));
-      // Relative paths, and paths through some other link. A virtualenv's
-      // python is itself a link out of it, so the path as given and its
-      // resolved folder count too.
-      for (const argument of commandLine.split("\0")) {
-        for (const value of new Set([argument, argument.slice(argument.indexOf("=") + 1)])) {
-          if (!value || value.length >= 4096) continue;
-          const path = resolve(cwd, value);
-          add(path);
-          for (const target of [path, dirname(path)]) add(await realpath(target).catch(() => ""));
-        }
+      const environment = await readFile(join(proc, "environ"), "utf8");
+      for (const text of [...commandLine.split("\0"), ...environment.split("\0")]) {
+        addNamedIn(text);
+        // Relative paths, and paths through some other link.
+        for (const value of pathCandidates(text)) await addResolved(resolve(cwd, value));
       }
       for (const line of (await readFile(join(proc, "maps"), "utf8")).split("\n")) {
         const start = line.indexOf("/");
@@ -120,6 +125,14 @@ export async function livePathsUnder(root: string, alias = root, processRoot = "
     }
   }
   return [...paths];
+}
+
+/** Every part of an argument or variable that could be a path: the whole, an option's value, list items, words and quoted text. */
+function pathCandidates(text: string): Set<string> {
+  const parts = [text, text.slice(text.indexOf("=") + 1)];
+  for (const [, single, double] of text.matchAll(/'([^']*)'|"((?:\\.|[^"\\])*)"/g)) parts.push(single ?? double ?? "");
+  for (const [word] of text.matchAll(/(?:\\.|[^\s'"`:;,=|&<>(){}\\])+/g)) parts.push(word, word.replace(/\\(.)/g, "$1"));
+  return new Set(parts.filter((part) => part !== "" && part.length < 4096));
 }
 
 /** Without shell quoting and escapes, and with `//` and `/./` as one slash. */

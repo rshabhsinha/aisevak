@@ -64,6 +64,20 @@ describe("heartbeat rollout retention", () => {
     expect(await readdir(join(projects, "b"))).toEqual([name]);
   });
 
+  it.skipIf(process.getuid?.() === 0)("prunes the other transcripts when one's session folder can't be removed", async () => {
+    home = await mkdtemp(join(tmpdir(), "heartbeat-rollouts-"));
+    const now = Date.now();
+    const project = join(home, ".claude", "projects", "a");
+    const ids = [1, 2, 3].map((n) => `${String(n).repeat(8)}-1111-4111-8111-111111111111`);
+    for (const id of ids) await file(join(project, `${id}.jsonl`), 10 * DAY, now);
+    const locked = join(project, ids[1]!);
+    await file(join(locked, "subagents", "agent.jsonl"), 10 * DAY, now);
+    await chmod(join(locked, "subagents"), 0o500);
+    try { expect(await pruneHeartbeatRollouts(home, now)).toBe(2); }
+    finally { await chmod(join(locked, "subagents"), 0o700); }
+    expect((await readdir(project)).sort()).toEqual([ids[1], `${ids[1]}.jsonl`]);
+  });
+
   it("does nothing when the home has no sessions yet", async () => {
     home = await mkdtemp(join(tmpdir(), "heartbeat-rollouts-"));
     expect(await pruneHeartbeatRollouts(home)).toBe(0);

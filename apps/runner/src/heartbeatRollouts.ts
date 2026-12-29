@@ -25,19 +25,24 @@ async function pruneClaudeTranscripts(projectsDir: string, cutoffMs: number): Pr
   for (const project of await entriesOf(projectsDir)) {
     if (!project.isDirectory()) continue;
     const dir = join(projectsDir, project.name);
-    // One unreadable project must not keep the others' transcripts.
-    try {
-      for (const entry of await entriesOf(dir)) {
-        const session = CLAUDE_TRANSCRIPT.exec(entry.name)?.[1];
-        if (!session || !entry.isFile() || (await stat(join(dir, entry.name))).mtimeMs >= cutoffMs) continue;
+    // One project or transcript that fails must not keep the others.
+    const warn = (path: string, error: unknown) =>
+      console.warn(`Could not prune heartbeat transcripts in ${path}: ${error instanceof Error ? error.message : String(error)}`);
+    const entries = await entriesOf(dir).catch((error: unknown) => { warn(dir, error); return []; });
+    for (const entry of entries) {
+      const session = CLAUDE_TRANSCRIPT.exec(entry.name)?.[1];
+      if (!session || !entry.isFile()) continue;
+      const path = join(dir, entry.name);
+      try {
+        if ((await stat(path)).mtimeMs >= cutoffMs) continue;
         // The session's subagent transcripts and tool output sit beside it. They
         // go first, so a failure leaves the transcript for the next attempt.
         await rm(join(dir, session), { recursive: true, force: true });
-        await rm(join(dir, entry.name), { force: true });
+        await rm(path, { force: true });
         removed += 1;
+      } catch (error) {
+        warn(path, error);
       }
-    } catch (error) {
-      console.warn(`Could not prune heartbeat transcripts in ${dir}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   return removed;

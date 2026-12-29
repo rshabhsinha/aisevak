@@ -107,7 +107,10 @@ describe("temp directory retention", () => {
     ["a dot segment", "dotted", "TEMP/./dotted/run"],
     ["an odd name", "a;b=(c)", "TEMP/a;b=(c)/run"],
     ["a relative path", "relative", "temp/relative/run"],
-    ["a relative path in an option", "relative", "--config=temp/relative/run"]
+    ["a relative path in an option", "relative", "--config=temp/relative/run"],
+    ["a relative path in shell text", "venv", "read signal; cat temp/venv/lib/data.txt"],
+    ["a quoted relative path in shell text", "my venv", "read signal; cat 'temp/my venv/data.txt'"],
+    ["an escaped relative path in shell text", "my venv", "read signal; cat temp/my\\ venv/data.txt|wc"]
   ])("finds %s on the command line", async (_label, name, argument) => {
     const temp = join(root, "temp");
     const alias = join(root, "alias");
@@ -162,6 +165,18 @@ describe("temp directory retention", () => {
     expect(retentionPolicyFromEnv({}).tempDays).toBe(0);
     expect(retentionPolicyFromEnv({ AISEVAK_TEMP_RETENTION_DAYS: "14" }).tempDays).toBe(14);
     expect(await readdir(root)).toEqual(["old.log"]);
+  });
+
+  it("finds relative and linked paths in environment lists, and names used from the temp directory itself", async () => {
+    const temp = join(root, "temp");
+    for (const name of ["relative", "linked", "inside"]) await mkdir(join(temp, name, "lib"), { recursive: true });
+    await symlink(join(temp, "linked"), join(root, "elsewhere"));
+    const has = (live: string[], name: string) => live.some((path) => path.startsWith(join(temp, name)));
+    const fromParent = await livePathsUnder(temp, temp, await fakeProc(root, ["python3"],
+      { environ: `PYTHONPATH=/usr/lib:temp/relative/lib:${root}/elsewhere/lib\0` }));
+    expect([has(fromParent, "relative"), has(fromParent, "linked"), has(fromParent, "inside")]).toEqual([true, true, false]);
+    const fromTemp = await livePathsUnder(temp, temp, await fakeProc(temp, ["sh", "-c", "read signal; cat inside/lib/x"]));
+    expect(has(fromTemp, "inside")).toBe(true);
   });
 
   it("finds a loaded library with no open file", async () => {
