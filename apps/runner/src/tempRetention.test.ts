@@ -110,6 +110,10 @@ describe("temp directory retention", () => {
     ["a relative path in an option", "relative", "--config=temp/relative/run"],
     ["a relative path in shell text", "venv", "read signal; cat temp/venv/lib/data.txt"],
     ["a quoted relative path in shell text", "my venv", "read signal; cat 'temp/my venv/data.txt'"],
+    ["a partly quoted relative path", "my venv", "read signal; cat temp/'my venv'/lib/data.txt"],
+    ["quotes in the middle of a name", "my venv", "read signal; cat temp/my' 'venv/lib/data.txt"],
+    ["a folder the script enters later", "my venv", "read signal; cd temp; cat 'my venv/data.txt'"],
+    ["a short name used later", "v1", "read signal; cd temp && ls v1"],
     ["a relative path in escaped quotes", "my venv", '{"cmd":"cat \\"temp/my venv/data.txt\\""}'],
     ["an escaped relative path in shell text", "my venv", "read signal; cat temp/my\\ venv/data.txt|wc"]
   ])("finds %s on the command line", async (_label, name, argument) => {
@@ -185,10 +189,12 @@ describe("temp directory retention", () => {
     ["unclosed quotes", `"it's `],
     ["backslashes", "\\\\\\"],
     ["slashes and dots", "/./."],
-    ["temp paths", "TEMP/some name "]
+    ["temp paths", "TEMP/some name "],
+    ["entry names", "entry-name-"]
   ])("reads a long command line full of %s without blocking", async (_label, piece) => {
     const temp = join(root, "temp");
     await mkdir(join(temp, "used"), { recursive: true });
+    for (let n = 0; n < 200; n += 1) await writeFile(join(temp, `entry-name-${"x".repeat(n)}${n}`), "");
     const text = piece.replace("TEMP", temp).repeat(Math.ceil(500_000 / piece.length));
     const proc = await fakeProc(root, ["node", text, `${temp}/used/x`]);
     let last = performance.now();
@@ -200,6 +206,13 @@ describe("temp directory retention", () => {
     expect(live).toContain(join(temp, "used"));
     expect(blocked).toBeLessThan(5_000);
   }, 60_000);
+
+  it("finds a mapped file whose name holds a newline, or the characters \\\\012", async () => {
+    const maps = `7f00-7f01 r--p 0 103:01 42    ${root}/a\\012b/lib.so\n`;
+    const live = await livePathsUnder(root, root, await fakeProc("/", ["node"], { maps }));
+    expect(live).toContain(join(root, "a\nb/lib.so"));
+    expect(live).toContain(join(root, "a\\012b/lib.so"));
+  });
 
   it("finds a loaded library with no open file", async () => {
     const proc = await fakeProc("/", ["python3"],

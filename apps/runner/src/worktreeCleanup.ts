@@ -67,9 +67,9 @@ async function processIsGone(proc: string, error: unknown): Promise<boolean> {
  * Paths under `root` this service user's processes use: working directory,
  * program, open files, loaded libraries, and entries of `root` named on the
  * command line or in the environment (a script, virtualenv or library may have
- * no open file). Text is matched loosely, so it may add an entry nobody uses.
- * Relative paths count from the process's working directory; a path relative
- * to a directory a shell script will only enter later is not recognised.
+ * no open file). Shell text can spell a path in too many ways to parse, so an
+ * entry counts as named wherever its name appears: this may add entries nobody
+ * uses. A path through a link elsewhere is resolved from the text as written.
  * `alias` is another spelling of `root`. Throws when a process can't be read.
  */
 export async function livePathsUnder(root: string, alias = root, processRoot = "/proc"): Promise<string[]> {
@@ -83,8 +83,22 @@ export async function livePathsUnder(root: string, alias = root, processRoot = "
     names.set(text, [...(names.get(text) ?? []), name]);
     longest = Math.max(longest, text.length);
   }
+  // Name lengths by first characters, so a long text needs few lookups.
+  const lengths = new Map<string, Set<number>>();
+  for (const text of names.keys()) {
+    if (text.length < NAME_HEAD) continue;
+    const head = text.slice(0, NAME_HEAD);
+    lengths.set(head, (lengths.get(head) ?? new Set()).add(text.length));
+  }
   const spellings = [...new Set([root, alias])].map((spelling) => `${plainText(spelling)}/`);
-  const addNamedIn = (raw: string) => {
+  // The runner's other work, such as renewing leases, goes on during a long text.
+  let worked = performance.now();
+  const breathe = async () => {
+    if (performance.now() - worked < 50) return;
+    await new Promise((done) => setImmediate(done));
+    worked = performance.now();
+  };
+  const addNamedIn = async (raw: string) => {
     const text = plainText(raw);
     const following = new Set<string>();
     for (const spelling of spellings) {
@@ -93,12 +107,20 @@ export async function livePathsUnder(root: string, alias = root, processRoot = "
         following.add(text.slice(start, start + longest).split("/", 1)[0]!);
       }
     }
+    const addName = (candidate: string) => { for (const name of names.get(candidate) ?? []) add(join(root, name)); };
     // Any beginning of what follows may be the entry's name.
     for (const rest of following) {
+      await breathe();
       for (let end = 0; end <= rest.length; end += 1) {
-        for (const name of names.get(rest.slice(0, end)) ?? []) add(join(root, name));
+        addName(rest.slice(0, end));
       }
     }
+    for (let at = 0; at + NAME_HEAD <= text.length; at += 1) {
+      if (at % 128 === 0) await breathe();
+      for (const length of lengths.get(text.slice(at, at + NAME_HEAD)) ?? []) addName(text.slice(at, at + length));
+    }
+    // A shorter name is part of too many words: it must stand alone.
+    for (const word of new Set(text.split(/[^\w.-]+/))) if (word.length < NAME_HEAD) addName(word);
   };
   // Processes share most of their environment: resolve each path once.
   const resolved = new Set<string>();
@@ -131,13 +153,17 @@ export async function livePathsUnder(root: string, alias = root, processRoot = "
       const commandLine = await readFile(join(proc, "cmdline"), "utf8");
       const environment = await readFile(join(proc, "environ"), "utf8");
       for (const text of [...commandLine.split("\0"), ...environment.split("\0")]) {
-        addNamedIn(text);
+        await breathe();
+        await addNamedIn(text);
         // Relative paths, and paths through some other link.
         for (const value of pathCandidates(text)) await addWord(cwd, value);
       }
       for (const line of (await readFile(join(proc, "maps"), "utf8")).split("\n")) {
         const start = line.indexOf("/");
-        if (start !== -1) add(line.slice(start));
+        if (start === -1) continue;
+        add(line.slice(start));
+        // The kernel writes a newline in a name as \012, but a backslash as itself.
+        add(line.slice(start).replaceAll("\\012", "\n"));
       }
       for (const fd of await readdir(join(proc, "fd"))) {
         try { add(await readlink(join(proc, "fd", fd))); }
@@ -151,6 +177,8 @@ export async function livePathsUnder(root: string, alias = root, processRoot = "
   return [...paths];
 }
 
+const NAME_HEAD = 4;
+
 /**
  * Every part of an argument or variable that could be a path: the whole, an
  * option's value, list items, words and quoted text. An argument can be very
@@ -161,6 +189,7 @@ function pathCandidates(text: string): Set<string> {
   for (const [, single, double] of text.matchAll(/\\.|'([^']*)'|"((?:\\.|[^"\\])*)"/gs)) parts.push(single ?? double ?? "");
   // Quotes that are themselves escaped, as in a command inside JSON.
   for (const [, , quoted] of text.matchAll(/\\(['"])(.*?)\\\1/gs)) parts.push(quoted!);
+  for (const word of plainText(text).split(/[\s`:;,=|&<>(){}]+/)) parts.push(word);
   for (const [word] of text.matchAll(/(?:\\.|[^\s'"`:;,=|&<>(){}\\])+/gs)) parts.push(word, word.replace(/\\(.)/g, "$1"));
   return new Set(parts.filter((part) => part !== "" && part.length < 4096));
 }
