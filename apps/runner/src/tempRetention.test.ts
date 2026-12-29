@@ -114,6 +114,10 @@ describe("temp directory retention", () => {
     ["quotes in the middle of a name", "my venv", "read signal; cat temp/my' 'venv/lib/data.txt"],
     ["a folder the script enters later", "my venv", "read signal; cd temp; cat 'my venv/data.txt'"],
     ["a short name used later", "v1", "read signal; cd temp && ls v1"],
+    ["a short name with a space", "a b", "read signal; cd temp && ls 'a b'"],
+    ["a short name with a symbol", "c+d", "read signal; cd temp; ls c+d/x"],
+    ["a short accented name", "é1", "read signal; cd temp; ls é1"],
+    ["a short name after an escaped line break", "v1", '{"cmd":"cd temp\\nv1/run"}'],
     ["a relative path in escaped quotes", "my venv", '{"cmd":"cat \\"temp/my venv/data.txt\\""}'],
     ["an escaped relative path in shell text", "my venv", "read signal; cat temp/my\\ venv/data.txt|wc"]
   ])("finds %s on the command line", async (_label, name, argument) => {
@@ -206,6 +210,12 @@ describe("temp directory retention", () => {
     expect(live).toContain(join(temp, "used"));
     expect(blocked).toBeLessThan(5_000);
   }, 60_000);
+
+  it("does not take a short name inside a longer word as used", async () => {
+    const temp = join(root, "temp");
+    await mkdir(join(temp, "v1"), { recursive: true });
+    expect(await livePathsUnder(temp, temp, await fakeProc(root, ["sh", "-c", "ls v10 rev1 v1é"]))).toEqual([]);
+  });
 
   it("finds a mapped file whose name holds a newline, or the characters \\\\012", async () => {
     const maps = `7f00-7f01 r--p 0 103:01 42    ${root}/a\\012b/lib.so\n`;

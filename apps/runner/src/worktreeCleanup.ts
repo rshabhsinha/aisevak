@@ -69,7 +69,8 @@ async function processIsGone(proc: string, error: unknown): Promise<boolean> {
  * command line or in the environment (a script, virtualenv or library may have
  * no open file). Shell text can spell a path in too many ways to parse, so an
  * entry counts as named wherever its name appears: this may add entries nobody
- * uses. A path through a link elsewhere is resolved from the text as written.
+ * uses. A path through a link elsewhere is resolved from the text as written, so
+ * one that is partly quoted, or relative to a folder entered later, is missed.
  * `alias` is another spelling of `root`. Throws when a process can't be read.
  */
 export async function livePathsUnder(root: string, alias = root, processRoot = "/proc"): Promise<string[]> {
@@ -90,6 +91,7 @@ export async function livePathsUnder(root: string, alias = root, processRoot = "
     const head = text.slice(0, NAME_HEAD);
     lengths.set(head, (lengths.get(head) ?? new Set()).add(text.length));
   }
+  const shortNames = [...names.keys()].filter((text) => text.length > 0 && text.length < NAME_HEAD);
   const spellings = [...new Set([root, alias])].map((spelling) => `${plainText(spelling)}/`);
   // The runner's other work, such as renewing leases, goes on during a long text.
   let worked = performance.now();
@@ -119,8 +121,18 @@ export async function livePathsUnder(root: string, alias = root, processRoot = "
       if (at % 128 === 0) await breathe();
       for (const length of lengths.get(text.slice(at, at + NAME_HEAD)) ?? []) addName(text.slice(at, at + length));
     }
-    // A shorter name is part of too many words: it must stand alone.
-    for (const word of new Set(text.split(/[^\w.-]+/))) if (word.length < NAME_HEAD) addName(word);
+    // A shorter name is part of too many words: no letter or digit may touch it.
+    // An escaped line break or tab ends a word too.
+    for (const spaced of new Set([text, plainText(raw.replace(/\\[nrt]/g, " "))])) {
+      for (const name of shortNames) {
+        await breathe();
+        for (let at = spaced.indexOf(name); at !== -1; at = spaced.indexOf(name, at + 1)) {
+          if (LETTER_OR_DIGIT.test(spaced[at - 1] ?? "") || LETTER_OR_DIGIT.test(spaced[at + name.length] ?? "")) continue;
+          addName(name);
+          break;
+        }
+      }
+    }
   };
   // Processes share most of their environment: resolve each path once.
   const resolved = new Set<string>();
@@ -178,6 +190,7 @@ export async function livePathsUnder(root: string, alias = root, processRoot = "
 }
 
 const NAME_HEAD = 4;
+const LETTER_OR_DIGIT = /[\p{L}\p{N}_]/u;
 
 /**
  * Every part of an argument or variable that could be a path: the whole, an
