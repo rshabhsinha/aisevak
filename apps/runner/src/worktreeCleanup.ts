@@ -39,26 +39,177 @@ export async function hasLiveWorktreeProcess(path: string, ignoredPids: number[]
         catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
       }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ESRCH") {
-        // cwd disappears after a multithreaded process's main thread exits,
-        // even while surviving threads still hold the checkout. Only a gone
-        // process or a confirmed zombie is safe to skip.
-        try {
-          await stat(proc);
-          const status = await readFile(join(proc, "status"), "utf8");
-          if (/^State:\s+[ZX]\b/m.test(status) && /^Threads:\s+1\s*$/m.test(status)) continue;
-        } catch (checkError) {
-          if ((checkError as NodeJS.ErrnoException).code === "ENOENT") {
-            try { await stat(proc); } catch (gone) {
-              if ((gone as NodeJS.ErrnoException).code === "ENOENT" || (gone as NodeJS.ErrnoException).code === "ESRCH") continue;
-            }
-          }
-        }
-      }
+      if (await processIsGone(proc, error)) continue;
       throw new Error(`Cannot verify liveness of process ${entry}`);
     }
   }
   return false;
+}
+
+/** Whether reading `proc` failed with `error` because the process has ended. */
+async function processIsGone(proc: string, error: unknown): Promise<boolean> {
+  const missing = (failure: unknown) => ["ENOENT", "ESRCH"].includes((failure as NodeJS.ErrnoException).code ?? "");
+  if (!missing(error)) return false;
+  // cwd disappears after a multithreaded process's main thread exits, even
+  // while surviving threads still hold the checkout. Only a gone process or a
+  // confirmed zombie is safe to skip.
+  try {
+    await stat(proc);
+    const status = await readFile(join(proc, "status"), "utf8");
+    return /^State:\s+[ZX]\b/m.test(status) && /^Threads:\s+1\s*$/m.test(status);
+  } catch (checkError) {
+    if (!missing(checkError)) return false;
+    try { await stat(proc); return false; } catch (gone) { return missing(gone); }
+  }
+}
+
+/**
+ * Paths under `root` this service user's processes use: working directory,
+ * program, open files, loaded libraries, and entries of `root` named on the
+ * command line or in the environment (a script, virtualenv or library may have
+ * no open file). Shell text can spell a path in too many ways to parse, so an
+ * entry counts as named wherever its name appears: this may add entries nobody
+ * uses. A path through a link elsewhere is resolved from the text as written, so
+ * one that is partly quoted, or relative to a folder entered later, is missed.
+ * `alias` is another spelling of `root`. Throws when a process can't be read.
+ */
+export async function livePathsUnder(root: string, alias = root, processRoot = "/proc"): Promise<string[]> {
+  const uid = process.getuid?.();
+  const paths = new Set<string>();
+  const add = (path: string) => { if (isAbsolute(path) && pathContains(root, path)) paths.add(resolve(path)); };
+  const names = new Map<string, string[]>();
+  let longest = 0;
+  for (const name of await readdir(root)) {
+    const text = plainText(name);
+    names.set(text, [...(names.get(text) ?? []), name]);
+    longest = Math.max(longest, text.length);
+  }
+  // Name lengths by first characters, so a long text needs few lookups.
+  const lengths = new Map<string, Set<number>>();
+  for (const text of names.keys()) {
+    if (text.length < NAME_HEAD) continue;
+    const head = text.slice(0, NAME_HEAD);
+    lengths.set(head, (lengths.get(head) ?? new Set()).add(text.length));
+  }
+  const shortNames = [...names.keys()].filter((text) => text.length > 0 && text.length < NAME_HEAD);
+  const spellings = [...new Set([root, alias])].map((spelling) => `${plainText(spelling)}/`);
+  // The runner's other work, such as renewing leases, goes on during a long text.
+  let worked = performance.now();
+  const breathe = async () => {
+    if (performance.now() - worked < 50) return;
+    await new Promise((done) => setImmediate(done));
+    worked = performance.now();
+  };
+  const addNamedIn = async (raw: string) => {
+    const text = plainText(raw);
+    const following = new Set<string>();
+    for (const spelling of spellings) {
+      for (let at = text.indexOf(spelling); at !== -1; at = text.indexOf(spelling, at + 1)) {
+        const start = at + spelling.length;
+        following.add(text.slice(start, start + longest).split("/", 1)[0]!);
+      }
+    }
+    const addName = (candidate: string) => { for (const name of names.get(candidate) ?? []) add(join(root, name)); };
+    // Any beginning of what follows may be the entry's name.
+    for (const rest of following) {
+      await breathe();
+      for (let end = 0; end <= rest.length; end += 1) {
+        addName(rest.slice(0, end));
+      }
+    }
+    for (let at = 0; at + NAME_HEAD <= text.length; at += 1) {
+      if (at % 128 === 0) await breathe();
+      for (const length of lengths.get(text.slice(at, at + NAME_HEAD)) ?? []) addName(text.slice(at, at + length));
+    }
+    // A shorter name is part of too many words: no letter or digit may touch it.
+    // An escaped line break or tab ends a word too.
+    for (const spaced of new Set([text, plainText(raw.replace(/\\[nrt]/g, " "))])) {
+      for (const name of shortNames) {
+        await breathe();
+        for (let at = spaced.indexOf(name); at !== -1; at = spaced.indexOf(name, at + 1)) {
+          if (LETTER_OR_DIGIT.test(spaced[at - 1] ?? "") || LETTER_OR_DIGIT.test(spaced[at + name.length] ?? "")) continue;
+          addName(name);
+          break;
+        }
+      }
+    }
+  };
+  // Processes share most of their environment: resolve each path once.
+  const resolved = new Set<string>();
+  const addResolved = async (path: string) => {
+    if (resolved.has(path)) return;
+    resolved.add(path);
+    add(path);
+    // A virtualenv's python is itself a link out of it, so the path as given
+    // and its resolved folder count too.
+    for (const target of [path, dirname(path)]) add(await realpath(target).catch(() => ""));
+  };
+  // Most words are not paths: one without a slash is only looked up if the
+  // working directory has an entry of that name.
+  const listings = new Map<string, Set<string> | null>();
+  const addWord = async (cwd: string, word: string) => {
+    if (!word.includes("/")) {
+      if (!listings.has(cwd)) listings.set(cwd, await readdir(cwd).then((found) => new Set(found), () => null));
+      if (listings.get(cwd)?.has(word) === false && word !== "..") return;
+    }
+    await addResolved(resolve(cwd, word));
+  };
+  for (const entry of await readdir(processRoot)) {
+    if (!/^\d+$/.test(entry)) continue;
+    const proc = join(processRoot, entry);
+    try {
+      if ((await stat(proc)).uid !== uid) continue;
+      const cwd = await readlink(join(proc, "cwd"));
+      add(cwd);
+      add(await readlink(join(proc, "exe")));
+      const commandLine = await readFile(join(proc, "cmdline"), "utf8");
+      const environment = await readFile(join(proc, "environ"), "utf8");
+      for (const text of [...commandLine.split("\0"), ...environment.split("\0")]) {
+        await breathe();
+        await addNamedIn(text);
+        // Relative paths, and paths through some other link.
+        for (const value of pathCandidates(text)) await addWord(cwd, value);
+      }
+      for (const line of (await readFile(join(proc, "maps"), "utf8")).split("\n")) {
+        const start = line.indexOf("/");
+        if (start === -1) continue;
+        add(line.slice(start));
+        // The kernel writes a newline in a name as \012, but a backslash as itself.
+        add(line.slice(start).replaceAll("\\012", "\n"));
+      }
+      for (const fd of await readdir(join(proc, "fd"))) {
+        try { add(await readlink(join(proc, "fd", fd))); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      }
+    } catch (error) {
+      if (await processIsGone(proc, error)) continue;
+      throw new Error(`Cannot verify liveness of process ${entry}`);
+    }
+  }
+  return [...paths];
+}
+
+const NAME_HEAD = 4;
+const LETTER_OR_DIGIT = /[\p{L}\p{N}_]/u;
+
+/**
+ * Every part of an argument or variable that could be a path: the whole, an
+ * option's value, list items, words and quoted text. An argument can be very
+ * long, so the patterns must stay linear: an escaped character is one unit.
+ */
+function pathCandidates(text: string): Set<string> {
+  const parts = [text, text.slice(text.indexOf("=") + 1)];
+  for (const [, single, double] of text.matchAll(/\\.|'([^']*)'|"((?:\\.|[^"\\])*)"/gs)) parts.push(single ?? double ?? "");
+  // Quotes that are themselves escaped, as in a command inside JSON.
+  for (const [, , quoted] of text.matchAll(/\\(['"])(.*?)\\\1/gs)) parts.push(quoted!);
+  for (const word of plainText(text).split(/[\s`:;,=|&<>(){}]+/)) parts.push(word);
+  for (const [word] of text.matchAll(/(?:\\.|[^\s'"`:;,=|&<>(){}\\])+/gs)) parts.push(word, word.replace(/\\(.)/g, "$1"));
+  return new Set(parts.filter((part) => part !== "" && part.length < 4096));
+}
+
+/** Without shell quoting and escapes, and with `//` and `/./` as one slash. */
+function plainText(text: string): string {
+  return text.replace(/[\\'"]/g, "").replace(/\/(?:\.?\/)+/g, "/");
 }
 
 export async function removeCleanManagedWorktree(options: {

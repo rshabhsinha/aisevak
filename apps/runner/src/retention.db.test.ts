@@ -13,7 +13,7 @@ import { sweepRetention, type RetentionPolicy } from "./retention.js";
 // at a disposable database.
 const databaseUrl = process.env.AISEVAK_TEST_DATABASE_URL;
 
-const POLICY: RetentionPolicy = { retentionDays: 30, archivePurgeDays: 7, scratchDays: 7, budgetMs: 60_000, batchSize: 2 };
+const POLICY: RetentionPolicy = { retentionDays: 30, archivePurgeDays: 7, scratchDays: 7, tempDays: 0, budgetMs: 60_000, batchSize: 2 };
 const DAY = 86_400_000;
 
 describe.skipIf(!databaseUrl)("retention sweep against Postgres", () => {
