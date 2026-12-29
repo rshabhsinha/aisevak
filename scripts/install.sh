@@ -658,6 +658,10 @@ fi
 # AWS credentials or other managed workspace files to the API container.
 set_env_value AISEVAK_RUNNER_UID "$(id -u "${RUNNER_USER}")"
 set_env_value AISEVAK_RUNNER_GID "$(id -g "${RUNNER_USER}")"
+# Agents leave checkouts and toolchains in the temp directory. An existing value is kept.
+if ! grep -q "^AISEVAK_TEMP_RETENTION_DAYS=" "${ENV_FILE}"; then
+  set_env_value AISEVAK_TEMP_RETENTION_DAYS 14
+fi
 
 ln -sf "${ENV_FILE}" "${RELEASE_DIR}/.env"
 

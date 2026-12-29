@@ -39,26 +39,61 @@ export async function hasLiveWorktreeProcess(path: string, ignoredPids: number[]
         catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
       }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ESRCH") {
-        // cwd disappears after a multithreaded process's main thread exits,
-        // even while surviving threads still hold the checkout. Only a gone
-        // process or a confirmed zombie is safe to skip.
-        try {
-          await stat(proc);
-          const status = await readFile(join(proc, "status"), "utf8");
-          if (/^State:\s+[ZX]\b/m.test(status) && /^Threads:\s+1\s*$/m.test(status)) continue;
-        } catch (checkError) {
-          if ((checkError as NodeJS.ErrnoException).code === "ENOENT") {
-            try { await stat(proc); } catch (gone) {
-              if ((gone as NodeJS.ErrnoException).code === "ENOENT" || (gone as NodeJS.ErrnoException).code === "ESRCH") continue;
-            }
-          }
-        }
-      }
+      if (await processIsGone(proc, error)) continue;
       throw new Error(`Cannot verify liveness of process ${entry}`);
     }
   }
   return false;
+}
+
+/** Whether reading `proc` failed with `error` because the process has ended. */
+async function processIsGone(proc: string, error: unknown): Promise<boolean> {
+  const missing = (failure: unknown) => ["ENOENT", "ESRCH"].includes((failure as NodeJS.ErrnoException).code ?? "");
+  if (!missing(error)) return false;
+  // cwd disappears after a multithreaded process's main thread exits, even
+  // while surviving threads still hold the checkout. Only a gone process or a
+  // confirmed zombie is safe to skip.
+  try {
+    await stat(proc);
+    const status = await readFile(join(proc, "status"), "utf8");
+    return /^State:\s+[ZX]\b/m.test(status) && /^Threads:\s+1\s*$/m.test(status);
+  } catch (checkError) {
+    if (!missing(checkError)) return false;
+    try { await stat(proc); return false; } catch (gone) { return missing(gone); }
+  }
+}
+
+/**
+ * Paths under `root` this service user's processes use: working directory,
+ * program, open files, and paths named on the command line (a script or
+ * virtualenv may have no open file). Throws when a process can't be read.
+ */
+export async function livePathsUnder(root: string, processRoot = "/proc"): Promise<string[]> {
+  const uid = process.getuid?.();
+  const paths = new Set<string>();
+  const add = (path: string) => { if (isAbsolute(path) && pathContains(root, path)) paths.add(resolve(path)); };
+  for (const entry of await readdir(processRoot)) {
+    if (!/^\d+$/.test(entry)) continue;
+    const proc = join(processRoot, entry);
+    try {
+      if ((await stat(proc)).uid !== uid) continue;
+      add(await readlink(join(proc, "cwd")));
+      add(await readlink(join(proc, "exe")));
+      for (const argument of (await readFile(join(proc, "cmdline"), "utf8")).split("\0")) {
+        for (const start of argument.matchAll(/\//g)) {
+          if (argument.startsWith(`${root}/`, start.index)) add(argument.slice(start.index).split(/[\s'":;,=]/)[0]!);
+        }
+      }
+      for (const fd of await readdir(join(proc, "fd"))) {
+        try { add(await readlink(join(proc, "fd", fd))); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      }
+    } catch (error) {
+      if (await processIsGone(proc, error)) continue;
+      throw new Error(`Cannot verify liveness of process ${entry}`);
+    }
+  }
+  return [...paths];
 }
 
 export async function removeCleanManagedWorktree(options: {

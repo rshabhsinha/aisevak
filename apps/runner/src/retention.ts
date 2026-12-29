@@ -10,9 +10,10 @@
 
 import type { DbPool } from "@aisevak/core";
 import { constants } from "node:fs";
-import { chmod, lstat, open, readdir, rm } from "node:fs/promises";
+import { chmod, lstat, open, readdir, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { pathContains } from "./worktreeCleanup.js";
+import { livePathsUnder, pathContains } from "./worktreeCleanup.js";
 
 type Queryable = Pick<DbPool, "query">;
 
@@ -23,6 +24,8 @@ export interface RetentionPolicy {
   archivePurgeDays: number;
   /** Unreferenced agent homes and scratch entries untouched this long are removed. */
   scratchDays: number;
+  /** This user's entries in the shared temp directory untouched this long are removed; 0 leaves it alone. */
+  tempDays: number;
   /** Stop starting new batches after this long; the next sweep continues. */
   budgetMs: number;
   batchSize: number;
@@ -33,6 +36,8 @@ export function retentionPolicyFromEnv(environment: NodeJS.ProcessEnv = process.
     retentionDays: nonNegativeInteger(environment.AISEVAK_RETENTION_DAYS, 30),
     archivePurgeDays: nonNegativeInteger(environment.AISEVAK_ARCHIVE_PURGE_DAYS, 7),
     scratchDays: nonNegativeInteger(environment.AISEVAK_SCRATCH_RETENTION_DAYS, 7),
+    // Off unless set: on a personal machine the temp directory isn't only aisevak's.
+    tempDays: nonNegativeInteger(environment.AISEVAK_TEMP_RETENTION_DAYS, 0),
     budgetMs: 60_000,
     batchSize: 50
   };
@@ -242,6 +247,11 @@ export async function sweepRetention(
     await step("remove stale scratch", async () => {
       result.removedPaths += await removeStaleScratch(client, root, policy.scratchDays, now);
     });
+    await step("remove stale temp files", async () => {
+      const temp = await removeStaleTemp(tmpdir(), policy.tempDays, now, inBudget);
+      result.removedPaths += temp.removed;
+      return temp.complete;
+    });
   } finally {
     try {
       await client.query("RESET statement_timeout");
@@ -427,6 +437,74 @@ export async function removeStaleScratch(pool: Queryable, root: string, days: nu
   );
   const busy = active.rows.map((row) => resolve(row.cwd));
   return removeStaleEntries(scratchRoot, days, now, (path) => !busy.some((cwd) => cwd === path || pathContains(path, cwd)));
+}
+
+/**
+ * When a kept temp entry could next expire, by path: a large tree with one
+ * recent file isn't walked again every sweep. Lost on restart, which only
+ * costs one extra walk.
+ */
+const tempCheckedUntil = new Map<string, number>();
+
+/**
+ * The shared temp directory: agents leave checkouts, toolchains and test
+ * folders there. The system's own cleaner goes by access time, which any
+ * recursive search renews, so they never expire. Only this user's files and
+ * directories go, once nothing inside changed for the window and no process
+ * uses them.
+ */
+export async function removeStaleTemp(
+  directory: string,
+  days: number,
+  now: () => number,
+  inBudget: () => boolean = () => true,
+  livePaths: (root: string) => Promise<string[]> = livePathsUnder
+): Promise<{ removed: number; complete: boolean }> {
+  let removed = 0;
+  if (days === 0) return { removed, complete: true };
+  const root = await realpath(directory);
+  const cutoff = now() - days * 86_400_000;
+  const uid = process.getuid?.();
+  const live = await livePaths(root);
+  const names = await readdir(root);
+  const present = new Set(names.map((name) => join(root, name)));
+  for (const path of tempCheckedUntil.keys()) if (!present.has(path)) tempCheckedUntil.delete(path);
+  for (const path of present) {
+    if (!inBudget()) return { removed, complete: false };
+    if ((tempCheckedUntil.get(path) ?? 0) > now()) continue;
+    try {
+      if (live.some((used) => pathContains(path, used))) continue;
+      const changed = await changeSince(path, cutoff, uid, now());
+      if (changed !== null) {
+        tempCheckedUntil.set(path, changed + days * 86_400_000);
+        continue;
+      }
+      await forceRemove(path);
+      removed += 1;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        console.warn(`Retention could not remove ${path}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+  return { removed, complete: true };
+}
+
+/**
+ * The time of the first change at or after `cutoff` found in the tree, or null
+ * when there is none. Something of another user's, a socket or a pipe counts
+ * as changing now.
+ */
+async function changeSince(path: string, cutoff: number, uid: number | undefined, now: number): Promise<number | null> {
+  const stats = await lstat(path);
+  if (stats.uid !== uid) return now;
+  if (stats.mtimeMs >= cutoff) return Math.min(stats.mtimeMs, now);
+  if (!stats.isDirectory()) return stats.isFile() || stats.isSymbolicLink() ? null : now;
+  for (const name of await readdir(path)) {
+    const changed = await changeSince(join(path, name), cutoff, uid, now);
+    if (changed !== null) return changed;
+  }
+  return null;
 }
 
 async function removeStaleEntries(

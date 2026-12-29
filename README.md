@@ -160,7 +160,7 @@ Defaults below are the values the code uses when a variable is unset.
 
 **Skills.** Installed skills live in `${MANAGED_ROOT}/skills` and are mounted into each thread as `$AISEVAK_SKILLS_DIR`. Separately, capabilities control which CLI actions each agent is allowed to take.
 
-**Archiving and cleanup.** Archiving a chat stops its active turns and hides it, but keeps the timeline and provider history; turn on **Show archived chats** to see it again. The runner removes clean, idle checkouts of finished tasks and keeps branches, uncommitted or untracked files, and anything a live process is using.
+**Archiving and cleanup.** Archiving a chat stops its active turns and hides it, but keeps the timeline and provider history; turn on **Show archived chats** to see it again. The runner removes clean, idle checkouts of finished tasks and keeps branches, uncommitted or untracked files, and anything a live process is using. On servers set up by the installer, it also deletes the runner user's files in the system temp directory after 14 days without changes, including checkouts with unpushed commits; set `AISEVAK_TEMP_RETENTION_DAYS` to change this, or to `0` to turn it off.
 
 ## Deploying to a server
 
