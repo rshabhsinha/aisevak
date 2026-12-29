@@ -65,8 +65,8 @@ async function processIsGone(proc: string, error: unknown): Promise<boolean> {
 
 /**
  * Paths under `root` this service user's processes use: working directory,
- * program, open files, and paths named on the command line (a script or
- * virtualenv may have no open file). Throws when a process can't be read.
+ * program, open files, loaded libraries, and paths named on the command line (a
+ * script or library may have no open file). Throws when a process can't be read.
  */
 export async function livePathsUnder(root: string, processRoot = "/proc"): Promise<string[]> {
   const uid = process.getuid?.();
@@ -83,6 +83,10 @@ export async function livePathsUnder(root: string, processRoot = "/proc"): Promi
         for (const start of argument.matchAll(/\//g)) {
           if (argument.startsWith(`${root}/`, start.index)) add(argument.slice(start.index).split(/[\s'":;,=]/)[0]!);
         }
+      }
+      for (const line of (await readFile(join(proc, "maps"), "utf8")).split("\n")) {
+        const start = line.indexOf("/");
+        if (start !== -1) add(line.slice(start));
       }
       for (const fd of await readdir(join(proc, "fd"))) {
         try { add(await readlink(join(proc, "fd", fd))); }

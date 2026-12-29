@@ -449,7 +449,7 @@ const tempCheckedUntil = new Map<string, number>();
 /**
  * The shared temp directory: agents leave checkouts, toolchains and test
  * folders there. The system's own cleaner goes by access time, which any
- * recursive search renews, so they never expire. Only this user's files and
+ * recursive search renews, so many never expire. Only this user's files and
  * directories go, once nothing inside changed for the window and no process
  * uses them.
  */
@@ -465,20 +465,32 @@ export async function removeStaleTemp(
   const root = await realpath(directory);
   const cutoff = now() - days * 86_400_000;
   const uid = process.getuid?.();
-  const live = await livePaths(root);
+  const inUse = (path: string, used: string[]) => used.some((each) => pathContains(path, each));
+  let live = await livePaths(root);
   const names = await readdir(root);
   const present = new Set(names.map((name) => join(root, name)));
   for (const path of tempCheckedUntil.keys()) if (!present.has(path)) tempCheckedUntil.delete(path);
   for (const path of present) {
     if (!inBudget()) return { removed, complete: false };
-    if ((tempCheckedUntil.get(path) ?? 0) > now()) continue;
+    if ((tempCheckedUntil.get(path) ?? 0) > now() || inUse(path, live)) continue;
+    let changed: number | null;
     try {
-      if (live.some((used) => pathContains(path, used))) continue;
-      const changed = await changeSince(path, cutoff, uid, now());
-      if (changed !== null) {
-        tempCheckedUntil.set(path, changed + days * 86_400_000);
-        continue;
+      changed = await changeSince(path, cutoff, uid, now());
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        console.warn(`Retention could not check ${path}: ${error instanceof Error ? error.message : String(error)}`);
       }
+      continue;
+    }
+    if (changed !== null) {
+      tempCheckedUntil.set(path, changed + days * 86_400_000);
+      continue;
+    }
+    // Read again right before deleting: walking and earlier deletions can take
+    // minutes. A process that can't be checked ends the sweep.
+    live = await livePaths(root);
+    if (inUse(path, live)) continue;
+    try {
       await forceRemove(path);
       removed += 1;
     } catch (error) {
@@ -498,7 +510,10 @@ export async function removeStaleTemp(
 async function changeSince(path: string, cutoff: number, uid: number | undefined, now: number): Promise<number | null> {
   const stats = await lstat(path);
   if (stats.uid !== uid) return now;
-  if (stats.mtimeMs >= cutoff) return Math.min(stats.mtimeMs, now);
+  // tar, cp -a and mv keep old modification times; the change time shows when
+  // the file arrived here.
+  const latest = Math.max(stats.mtimeMs, stats.ctimeMs);
+  if (latest >= cutoff) return Math.min(latest, now);
   if (!stats.isDirectory()) return stats.isFile() || stats.isSymbolicLink() ? null : now;
   for (const name of await readdir(path)) {
     const changed = await changeSince(join(path, name), cutoff, uid, now);
